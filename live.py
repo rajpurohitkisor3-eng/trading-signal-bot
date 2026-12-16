@@ -179,7 +179,8 @@ def analyze_strike(name, token, data):
                         f"Premium: *₹{entry_ltp}*\n"
                         f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
                         f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                        f"Trigger: {name} | dOI: {do:+} | Vol: {round(dv/av,1)}x"
+                        f"Trigger: `{name}` | dOI: {do:+} | Vol: {round(dv/av,1)}x"
+
                     )
                     print(msg)
                     send_telegram(msg)
