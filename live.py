@@ -59,6 +59,10 @@ def check_trade_status(name, token, ltp, now):
     if pts > tr["max_pts"]:
         tr["max_pts"] = pts
         
+    if pts >= 15.0 and not tr.get("be_active"):
+        tr["sl_pts"] = 0.0
+        tr["be_active"] = True
+        
     total = stats["wins"] + stats["losses"]
     
     if pts >= tr["tgt_pts"]:
@@ -66,7 +70,7 @@ def check_trade_status(name, token, ltp, now):
         wr = round((stats["wins"] / (total + 1)) * 100, 1)
         msg = (
             f"🎯 *TARGET HIT! (+{pts} pts | 1:2.2)*\n"
-            f"Buy Strike: `{name}`\n"
+            f"ATM Strike: `{name}`\n"
             f"Entry: ₹{tr['entry']} ➔ Exit: ₹{ltp}\n"
             f"Time: *{t_str}* | Score: *{stats['wins']}W / {stats['losses']}L ({wr}% Win)*"
         )
@@ -75,23 +79,33 @@ def check_trade_status(name, token, ltp, now):
         del active_trades[token]
         
     elif pts <= -tr["sl_pts"]:
-        stats["losses"] += 1
-        wr = round((stats["wins"] / (total + 1)) * 100, 1)
-        msg = (
-            f"🛑 *SL HIT ({pts} pts)*\n"
-            f"Buy Strike: `{name}`\n"
-            f"Entry: ₹{tr['entry']} ➔ Exit: ₹{ltp}\n"
-            f"Time: *{t_str}* (Max Peak: +{tr['max_pts']} pts)\n"
-            f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}% Win)*"
-        )
-        print(msg)
-        send_telegram(msg)
-        del active_trades[token]
+        if tr.get("be_active"):
+            msg = (
+                f"🛡️ *COST-TO-COST EXIT (0 pts | No Loss)*\n"
+                f"ATM Strike: `{name}` | Max Peak: +{tr['max_pts']} pts\n"
+                f"Score: *{stats['wins']}W / {stats['losses']}L*"
+            )
+            print(msg)
+            send_telegram(msg)
+            del active_trades[token]
+        else:
+            stats["losses"] += 1
+            wr = round((stats["wins"] / (total + 1)) * 100, 1)
+            msg = (
+                f"🛑 *SL HIT ({pts} pts)*\n"
+                f"ATM Strike: `{name}`\n"
+                f"Entry: ₹{tr['entry']} ➔ Exit: ₹{ltp}\n"
+                f"Time: *{t_str}* (Max Peak: +{tr['max_pts']} pts)\n"
+                f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}% Win)*"
+            )
+            print(msg)
+            send_telegram(msg)
+            del active_trades[token]
         
     elif elapsed >= 600:
         msg = (
             f"⏳ *10m OVER (No Hit)*\n"
-            f"Buy Strike: `{name}` | Net: {pts:+} pts (Max: +{tr['max_pts']})\n"
+            f"ATM Strike: `{name}` | Net: {pts:+} pts (Max: +{tr['max_pts']})\n"
             f"Score: *{stats['wins']}W / {stats['losses']}L*"
         )
         print(msg)
@@ -126,6 +140,12 @@ def analyze_strike(name, token, data):
         av = sum(h["vl"]) / len(h["vl"]) if h["vl"] else 1
         h["t"], h["v"], h["o"], h["l"] = now, vol, oi, ltp
         
+        # भारतीय समय (IST) के अनुसार सुबह 9:25 AM से दोपहर 2:55 PM तक ही नए सिग्नल
+        ist_now = datetime.utcfromtimestamp(now + 19800)
+        cur_hm = ist_now.hour * 100 + ist_now.minute
+        if cur_hm < 925 or cur_hm > 1455:
+            return
+            
         spread = round(ask - bid, 2)
         if len(h["vl"]) < 2 or av == 0 or spread > 5.0:
             return
@@ -136,7 +156,8 @@ def analyze_strike(name, token, data):
             
         ss, cs, is_ice = 0, 0, False
         if do > 0: ss += 35
-        elif do < 0: cs += 35
+        elif do < 0 and dl > 0: cs += 35
+        
         if dv >= 2.5 * av: ss += 25; cs += 25
         elif dv >= 1.5 * av: ss += 15; cs += 15
         if ice >= 2.0 and dl <= 0: ss += 25; is_ice = True
@@ -145,75 +166,75 @@ def analyze_strike(name, token, data):
         if dl <= 0: ss += 15
         if dl > 0: cs += 15
         
-        if now - last_alert_time.get(token, 0) < 300:
+        vol_ratio = round(dv / av, 1)
+        if vol_ratio < 1.3 or (now - last_alert_time.get(token, 0) < 300):
             return
             
         is_c = "CE" in name
-        base_strike = name.split("_")[0]
         market_trend = None
         score = 0
         
-        if ss >= 70:
+        if ss >= 75:
             market_trend = "BEARISH" if is_c else "BULLISH"
             score = ss
-        elif cs >= 70:
+        elif cs >= 75 and vol_ratio >= 1.5:
             market_trend = "BULLISH" if is_c else "BEARISH"
             score = cs
             
         if market_trend:
-            target_strike = f"{base_strike}_CE" if market_trend == "BULLISH" else f"{base_strike}_PE"
-            target_token = next((t for t, n in token_to_name.items() if n == target_strike), None)
+            atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
+            atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
             
-            if target_token and target_token in history and target_token not in active_trades:
-                entry_ltp = history[target_token]["l"]
+            if atm_token and atm_token in history and atm_token not in active_trades:
+                entry_ltp = history[atm_token]["l"]
                 if entry_ltp > 0:
                     sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
                     tgt_price = round(entry_ltp + tgt_pts, 2)
                     sl_price = round(entry_ltp - sl_pts, 2)
-                    action_label = "MARKET UP ➔ BUY CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY PE"
+                    action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
                     
                     msg = (
-                        f"🚨 *SENSEX SIGNAL ({score}/100)*\n"
-                        f"Strike: `{target_strike}`\n"
+                        f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
+                        f"ATM Strike: `{atm_strike}`\n"
                         f"Action: *{action_label}*\n"
-                        f"Premium: *₹{entry_ltp}*\n"
+                        f"ATM Premium: *₹{entry_ltp}*\n"
                         f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
                         f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                        f"Trigger: `{name}` | dOI: {do:+} | Vol: {round(dv/av,1)}x"
-
+                        f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
                     )
                     print(msg)
                     send_telegram(msg)
-                    active_trades[target_token] = {
+                    active_trades[atm_token] = {
                         "entry": entry_ltp,
                         "sl_pts": sl_pts,
                         "tgt_pts": tgt_pts,
                         "time": now,
-                        "max_pts": 0.0
+                        "max_pts": 0.0,
+                        "be_active": False
                     }
                     last_alert_time[token] = now
-                    last_alert_time[target_token] = now
+                    last_alert_time[atm_token] = now
 
-
-
-
-
-def monitor_spot(api,sws):
-    global current_atm,token_to_name
+def monitor_spot(api, sws):
+    global current_atm, token_to_name
+    sub_atm = current_atm
     while True:
         time.sleep(60)
         try:
-            sp=api.ltpData("BSE","SENSEX","99919000")["data"]["ltp"]
-            na=round(sp/100)*100
-            if abs(na-current_atm)>=300:
-                old=list(token_to_name.keys())
-                if old: sws.unsubscribe("s_corr",3,[{"exchangeType":4,"tokens":old}])
-                ns=get_strikes_for_atm(na)
-                token_to_name={v:k for k,v in ns.items()}
-                current_atm=na
-                sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(ns.values())}])
+            sp = api.ltpData("BSE", "SENSEX", "99919000")["data"]["ltp"]
+            na = round(sp / 100) * 100
+            current_atm = na
+            if abs(na - sub_atm) >= 300:
+                old = list(token_to_name.keys())
+                if old: sws.unsubscribe("s_corr", 3, [{"exchangeType": 4, "tokens": old}])
+                ns = get_strikes_for_atm(na)
+                token_to_name = {v: k for k, v in ns.items()}
+                sub_atm = na
+                sws.subscribe("s_corr", 3, [{"exchangeType": 4, "tokens": list(ns.values())}])
                 send_telegram(f"AUTO-REBALANCE Spot:{sp} New:{list(ns.keys())}")
-        except Exception as e: print("Rebal Err:",e)
+        except Exception as e:
+            print("Rebal Err:", e)
+
 
 def start_bot():
     global current_atm,token_to_name
