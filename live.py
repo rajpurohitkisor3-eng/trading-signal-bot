@@ -39,50 +39,71 @@ def get_strikes_for_atm(atm):
             if sv in targets:
                 sel[f"{int(sv)}_{'CE' if i['symbol'].endswith('CE') else 'PE'}"]=i["token"]
     return sel
-
-def analyze_strike(name,token,data):
-    now=time.time()
-    ltp=data.get("last_traded_price",0)/100.0
-    vol=data.get("volume_trade_for_the_day",0)
-    oi=data.get("open_interest",0)
-    bqty=data.get("total_buy_quantity",1)
-    sqty=data.get("total_sell_quantity",1)
-    bid=data["best_5_buy_data"][0]["price"]/100.0 if data.get("best_5_buy_data") else ltp
-    ask=data["best_5_sell_data"][0]["price"]/100.0 if data.get("best_5_sell_data") else ltp
+def analyze_strike(name, token, data):
+    now = time.time()
+    ltp = data.get("last_traded_price", 0) / 100.0
+    vol = data.get("volume_trade_for_the_day", 0)
+    oi = data.get("open_interest", 0)
+    bqty = data.get("total_buy_quantity", 1)
+    sqty = data.get("total_sell_quantity", 1)
+    
+    bid = data["best_5_buy_data"][0]["price"] / 100.0 if data.get("best_5_buy_data") else ltp
+    ask = data["best_5_sell_data"][0]["price"] / 100.0 if data.get("best_5_sell_data") else ltp
+    
     if token not in history:
-        history[token]={"t":now,"v":vol,"o":oi,"l":ltp,"vl":[]}
+        history[token] = {"t": now, "v": vol, "o": oi, "l": ltp, "vl": []}
         return
-    h=history[token]
-    if now-h["t"]>=60:
-        dv,do,dl=max(0,vol-h["v"]),oi-h["o"],ltp-h["l"]
+        
+    h = history[token]
+    if now - h["t"] >= 60:
+        dv, do, dl = max(0, vol - h["v"]), oi - h["o"], ltp - h["l"]
         h["vl"].append(dv)
-        if len(h["vl"])>10: h["vl"].pop(0)
-        av=sum(h["vl"])/len(h["vl"]) if h["vl"] else 1
-        h["t"],h["v"],h["o"],h["l"]=now,vol,oi,ltp
-        if len(h["vl"])<2 or av==0 or (ask-bid)>1.50: return
-        ice=dv/max(1,sqty)
-        if sqty>=4*bqty and ice<0.15: return
-        ss,cs,is_ice=0,0,False
-        if do>0: ss+=35
-        elif do<0: cs+=35
-        if dv>=2.5*av: ss+=25;cs+=25
-        elif dv>=1.5*av: ss+=15;cs+=15
-        if ice>=2.5 and dl<=0: ss+=25;is_ice=True
-        elif sqty>=2.0*bqty: ss+=20
-        if bqty>=2.0*sqty: cs+=25
-        if dl<=0: ss+=15
-        if dl>0: cs+=15
-        if now-last_alert_time.get(token,0)<300: return
-        is_c="CE" in name
-        msg=""
-        if ss>=70:
-            d="BEARISH (Sell CE/Buy PE)" if is_c else "BULLISH (Sell PE/Buy CE)"
-            msg=f"SENSEX SIGNAL ({ss}/100)\nStrike: {name}\nAction: {d}\nIceberg: {is_ice}\nLTP: {ltp} | dOI: {do:+}\nVol: {round(dv/av,1)}x"
-        elif cs>=70:
-            d="CALL SHORT COVERING (Buy CE)" if is_c else "PUT UNWINDING (Buy PE)"
-            msg=f"COVERING ALERT ({cs}/100)\nStrike: {name}\nAction: {d}\nLTP: {ltp} | dOI: {do:+}\nVol: {round(dv/av,1)}x"
+        if len(h["vl"]) > 10: h["vl"].pop(0)
+        av = sum(h["vl"]) / len(h["vl"]) if h["vl"] else 1
+        h["t"], h["v"], h["o"], h["l"] = now, vol, oi, ltp
+        
+        spread = round(ask - bid, 2)
+        if len(h["vl"]) < 2 or av == 0 or spread > 5.0:
+            print(f"[{name}] Skipped | Spread: {spread} | VolSamples: {len(h['vl'])}")
+            return
+            
+        ice = dv / max(1, sqty)
+        if sqty >= 6 * bqty and ice < 0.10: 
+            return
+            
+        ss, cs, is_ice = 0, 0, False
+        if do > 0: ss += 35
+        elif do < 0: cs += 35
+        
+        if dv >= 2.5 * av: ss += 25; cs += 25
+        elif dv >= 1.5 * av: ss += 15; cs += 15
+        
+        if ice >= 2.0 and dl <= 0: ss += 25; is_ice = True
+        elif sqty >= 2.0 * bqty: ss += 20
+        
+        if bqty >= 2.0 * sqty: cs += 25
+        if dl <= 0: ss += 15
+        if dl > 0: cs += 15
+        
+        print(f"[{name}] LTP:{ltp} | dOI:{do:+} | Vol:{round(dv/av,1)}x | Spread:{spread} | SS:{ss} | CS:{cs}")
+        
+        if now - last_alert_time.get(token, 0) < 300: return
+        
+        is_c = "CE" in name
+        msg = ""
+        if ss >= 70:
+            d = "BEARISH (Sell CE/Buy PE)" if is_c else "BULLISH (Sell PE/Buy CE)"
+            msg = f"🚨 *SENSEX SIGNAL ({ss}/100)*\nStrike: `{name}`\nAction: *{d}*\nIceberg: {is_ice}\nLTP: {ltp} | dOI: {do:+}\nVol: {round(dv/av,1)}x"
+        elif cs >= 70:
+            d = "CALL SHORT COVERING (Buy CE)" if is_c else "PUT UNWINDING (Buy PE)"
+            msg = f"⚡ *COVERING ALERT ({cs}/100)*\nStrike: `{name}`\nAction: *{d}*\nLTP: {ltp} | dOI: {do:+}\nVol: {round(dv/av,1)}x"
+            
         if msg:
-            print(msg);send_telegram(msg);last_alert_time[token]=now
+            print(msg)
+            send_telegram(msg)
+            last_alert_time[token] = now
+
+
 
 def monitor_spot(api,sws):
     global current_atm,token_to_name
