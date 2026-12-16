@@ -55,7 +55,7 @@ def check_trade_status(name, token, ltp, now):
     mins, secs = divmod(elapsed, 60)
     t_str = f"{mins}m {secs}s" if mins > 0 else f"{secs}s"
     
-    pts = round(tr["entry"] - ltp, 2) if tr["mode"] == "SELL" else round(ltp - tr["entry"], 2)
+    pts = round(ltp - tr["entry"], 2)
     if pts > tr["max_pts"]:
         tr["max_pts"] = pts
         
@@ -65,8 +65,8 @@ def check_trade_status(name, token, ltp, now):
         stats["wins"] += 1
         wr = round((stats["wins"] / (total + 1)) * 100, 1)
         msg = (
-            f"🎯 *TARGET HIT! (+{pts} pts | 1:2.2 Achieved)*\n"
-            f"Strike: `{name}` ({tr['mode']})\n"
+            f"🎯 *TARGET HIT! (+{pts} pts | 1:2.2)*\n"
+            f"Buy Strike: `{name}`\n"
             f"Entry: ₹{tr['entry']} ➔ Exit: ₹{ltp}\n"
             f"Time: *{t_str}* | Score: *{stats['wins']}W / {stats['losses']}L ({wr}% Win)*"
         )
@@ -79,7 +79,7 @@ def check_trade_status(name, token, ltp, now):
         wr = round((stats["wins"] / (total + 1)) * 100, 1)
         msg = (
             f"🛑 *SL HIT ({pts} pts)*\n"
-            f"Strike: `{name}` ({tr['mode']})\n"
+            f"Buy Strike: `{name}`\n"
             f"Entry: ₹{tr['entry']} ➔ Exit: ₹{ltp}\n"
             f"Time: *{t_str}* (Max Peak: +{tr['max_pts']} pts)\n"
             f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}% Win)*"
@@ -91,7 +91,7 @@ def check_trade_status(name, token, ltp, now):
     elif elapsed >= 600:
         msg = (
             f"⏳ *10m OVER (No Hit)*\n"
-            f"Strike: `{name}` | Net: {pts:+} pts (Max: +{tr['max_pts']})\n"
+            f"Buy Strike: `{name}` | Net: {pts:+} pts (Max: +{tr['max_pts']})\n"
             f"Score: *{stats['wins']}W / {stats['losses']}L*"
         )
         print(msg)
@@ -145,47 +145,54 @@ def analyze_strike(name, token, data):
         if dl <= 0: ss += 15
         if dl > 0: cs += 15
         
-        if now - last_alert_time.get(token, 0) < 300 or token in active_trades:
+        if now - last_alert_time.get(token, 0) < 300:
             return
             
         is_c = "CE" in name
-        sl_pts, tgt_pts = get_dynamic_sl_tgt(ltp)
-        msg = ""
+        base_strike = name.split("_")[0]
+        market_trend = None
+        score = 0
         
         if ss >= 70:
-            d = "BEARISH (Sell CE/Buy PE)" if is_c else "BULLISH (Sell PE/Buy CE)"
-            tgt = round(ltp - tgt_pts, 2)
-            sl = round(ltp + sl_pts, 2)
-            msg = (
-                f"🚨 *SENSEX SIGNAL ({ss}/100)*\n"
-                f"Strike: `{name}`\n"
-                f"Action: *{d}*\n"
-                f"Premium: *₹{ltp}*\n"
-                f"🎯 Target (1:2.2): *₹{tgt}* (-{tgt_pts} pts)\n"
-                f"🛑 SL: *₹{sl}* (+{sl_pts} pts)\n"
-                f"Iceberg: {is_ice} | dOI: {do:+} | Vol: {round(dv/av,1)}x"
-            )
-            active_trades[token] = {"mode": "SELL", "entry": ltp, "sl_pts": sl_pts, "tgt_pts": tgt_pts, "time": now, "max_pts": 0.0}
-            
+            market_trend = "BEARISH" if is_c else "BULLISH"
+            score = ss
         elif cs >= 70:
-            d = "CALL SHORT COVERING (Buy CE)" if is_c else "PUT UNWINDING (Buy PE)"
-            tgt = round(ltp + tgt_pts, 2)
-            sl = round(ltp - sl_pts, 2)
-            msg = (
-                f"⚡ *COVERING ALERT ({cs}/100)*\n"
-                f"Strike: `{name}`\n"
-                f"Action: *{d}*\n"
-                f"Premium: *₹{ltp}*\n"
-                f"🎯 Target (1:2.2): *₹{tgt}* (+{tgt_pts} pts)\n"
-                f"🛑 SL: *₹{sl}* (-{sl_pts} pts)\n"
-                f"dOI: {do:+} | Vol: {round(dv/av,1)}x"
-            )
-            active_trades[token] = {"mode": "BUY", "entry": ltp, "sl_pts": sl_pts, "tgt_pts": tgt_pts, "time": now, "max_pts": 0.0}
+            market_trend = "BULLISH" if is_c else "BEARISH"
+            score = cs
             
-        if msg:
-            print(msg)
-            send_telegram(msg)
-            last_alert_time[token] = now
+        if market_trend:
+            target_strike = f"{base_strike}_CE" if market_trend == "BULLISH" else f"{base_strike}_PE"
+            target_token = next((t for t, n in token_to_name.items() if n == target_strike), None)
+            
+            if target_token and target_token in history and target_token not in active_trades:
+                entry_ltp = history[target_token]["l"]
+                if entry_ltp > 0:
+                    sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
+                    tgt_price = round(entry_ltp + tgt_pts, 2)
+                    sl_price = round(entry_ltp - sl_pts, 2)
+                    action_label = "MARKET UP ➔ BUY CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY PE"
+                    
+                    msg = (
+                        f"🚨 *SENSEX SIGNAL ({score}/100)*\n"
+                        f"Strike: `{target_strike}`\n"
+                        f"Action: *{action_label}*\n"
+                        f"Premium: *₹{entry_ltp}*\n"
+                        f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
+                        f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
+                        f"Trigger: {name} | dOI: {do:+} | Vol: {round(dv/av,1)}x"
+                    )
+                    print(msg)
+                    send_telegram(msg)
+                    active_trades[target_token] = {
+                        "entry": entry_ltp,
+                        "sl_pts": sl_pts,
+                        "tgt_pts": tgt_pts,
+                        "time": now,
+                        "max_pts": 0.0
+                    }
+                    last_alert_time[token] = now
+                    last_alert_time[target_token] = now
+
 
 
 
