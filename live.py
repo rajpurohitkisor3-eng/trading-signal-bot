@@ -47,42 +47,80 @@ def get_dynamic_sl_tgt(ltp):
     tgt_pts = round(sl_pts * 2.2, 1)
     return sl_pts, tgt_pts
 
-def check_trade_status(name, token, ltp, now):
+def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
     if token not in active_trades:
         return
     tr = active_trades[token]
     elapsed = int(now - tr["time"])
     mins, secs = divmod(elapsed, 60)
     t_str = f"{mins}m {secs}s" if mins > 0 else f"{secs}s"
-    
+
     pts = round(ltp - tr["entry"], 2)
     if pts > tr["max_pts"]:
         tr["max_pts"] = pts
-        
+
     if pts >= 15.0 and not tr.get("be_active"):
         tr["sl_pts"] = 0.0
         tr["be_active"] = True
-        
+
+    # --- नया: 1. Bid vs Ask दबाव चेक ---
+    ratio = round(sqty / max(1, bqty), 2)
+    if ratio >= 1.5:
+        tr["ask_streak"] = tr.get("ask_streak", 0) + 1
+    else:
+        tr["ask_streak"] = 0
+    is_bid_weak = (tr["ask_streak"] >= 3)
+
+    # --- नया: 2. dOI रिवर्सल चेक ---
+    init_do = tr.get("init_do", 0)
+    trig_tok = tr.get("trig_token")
+    curr_do = history.get(trig_tok, {}).get("do", init_do)
+    is_doi_rev = False
+    if init_do > 0 and curr_do < (init_do * 0.80):
+        is_doi_rev = True
+    elif init_do < 0 and curr_do > (init_do * 0.80):
+        is_doi_rev = True
+
     total = stats["wins"] + stats["losses"]
-    
+
+    # 1. TARGET HIT
     if pts >= tr["tgt_pts"]:
         stats["wins"] += 1
         wr = round((stats["wins"] / (total + 1)) * 100, 1)
         msg = (
-            f"🎯 *TARGET HIT! (+{pts} pts | 1:2.2)*\n"
+            f"🎯 *TARGET HIT! (+{pts} pts)*\n"
             f"ATM Strike: `{name}`\n"
-            f"Entry: ₹{tr['entry']} ➔ Exit: ₹{ltp}\n"
-            f"Time: *{t_str}* | Score: *{stats['wins']}W / {stats['losses']}L ({wr}% Win)*"
+            f"Entry: ₹{tr['entry']} → Exit: ₹{ltp}\n"
+            f"Time: *{t_str}* | Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
         )
         print(msg)
         send_telegram(msg)
         del active_trades[token]
-        
+
+    # 2. नया: EARLY EXIT (कमज़ोर Bid-Ask या उल्टा dOI होने पर पूरा SL बचने के लिए)
+    elif (is_bid_weak and is_doi_rev and pts <= -4.0) or (pts <= -12.0 and (is_bid_weak or is_doi_rev)):
+        reason = f"Ask Heavy ({ratio}x)" if is_bid_weak else f"dOI Rev ({init_do}→{curr_do})"
+        if is_bid_weak and is_doi_rev:
+            reason = f"Ask ({ratio}x) + dOI Rev"
+        stats["losses"] += 1
+        wr = round((stats["wins"] / (total + 1)) * 100, 1)
+        msg = (
+            f"⚠️ *EARLY EXIT ({pts} pts)*\n"
+            f"ATM Strike: `{name}`\n"
+            f"Entry: ₹{tr['entry']} → Exit: ₹{ltp}\n"
+            f"Reason: *{reason}* | Time: *{t_str}*\n"
+            f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
+        )
+        print(msg)
+        send_telegram(msg)
+        del active_trades[token]
+
+    # 3. COST-TO-COST या FULL SL HIT
     elif pts <= -tr["sl_pts"]:
         if tr.get("be_active"):
             msg = (
-                f"🛡️ *COST-TO-COST EXIT (0 pts | No Loss)*\n"
-                f"ATM Strike: `{name}` | Max Peak: +{tr['max_pts']} pts\n"
+                f"🛡️ *COST-TO-COST EXIT (0 pts)*\n"
+                f"ATM Strike: `{name}` | Time: *{t_str}*\n"
                 f"Score: *{stats['wins']}W / {stats['losses']}L*"
             )
             print(msg)
@@ -94,23 +132,25 @@ def check_trade_status(name, token, ltp, now):
             msg = (
                 f"🛑 *SL HIT ({pts} pts)*\n"
                 f"ATM Strike: `{name}`\n"
-                f"Entry: ₹{tr['entry']} ➔ Exit: ₹{ltp}\n"
+                f"Entry: ₹{tr['entry']} → Exit: ₹{ltp}\n"
                 f"Time: *{t_str}* (Max Peak: +{tr['max_pts']} pts)\n"
-                f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}% Win)*"
+                f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
             )
             print(msg)
             send_telegram(msg)
             del active_trades[token]
-        
+
+    # 4. 10m OVER
     elif elapsed >= 600:
         msg = (
             f"⏳ *10m OVER (No Hit)*\n"
-            f"ATM Strike: `{name}` | Net: {pts:+} pts (Max: +{tr['max_pts']})\n"
+            f"ATM Strike: `{name}` | Net: *{pts} pts*\n"
             f"Score: *{stats['wins']}W / {stats['losses']}L*"
         )
         print(msg)
         send_telegram(msg)
         del active_trades[token]
+
 
 def analyze_strike(name, token, data):
     now = time.time()
@@ -118,13 +158,14 @@ def analyze_strike(name, token, data):
     if ltp <= 0:
         return
         
-    check_trade_status(name, token, ltp, now)
+
     
     vol = data.get("volume_trade_for_the_day", 0)
     oi = data.get("open_interest", 0)
     bqty = data.get("total_buy_quantity", 1)
     sqty = data.get("total_sell_quantity", 1)
-    
+    check_trade_status(name, token, ltp, now, bqty, sqty)
+
     bid = data["best_5_buy_data"][0]["price"] / 100.0 if data.get("best_5_buy_data") else ltp
     ask = data["best_5_sell_data"][0]["price"] / 100.0 if data.get("best_5_sell_data") else ltp
     
@@ -139,7 +180,8 @@ def analyze_strike(name, token, data):
         if len(h["vl"]) > 10: h["vl"].pop(0)
         av = sum(h["vl"]) / len(h["vl"]) if h["vl"] else 1
         h["t"], h["v"], h["o"], h["l"] = now, vol, oi, ltp
-        
+        h["do"] = do
+
         # भारतीय समय (IST) के अनुसार सुबह 9:25 AM से दोपहर 2:55 PM तक ही नए सिग्नल
         ist_now = datetime.utcfromtimestamp(now + 19800)
         cur_hm = ist_now.hour * 100 + ist_now.minute
@@ -204,14 +246,19 @@ def analyze_strike(name, token, data):
                     )
                     print(msg)
                     send_telegram(msg)
-                    active_trades[atm_token] = {
-                        "entry": entry_ltp,
-                        "sl_pts": sl_pts,
-                        "tgt_pts": tgt_pts,
-                        "time": now,
-                        "max_pts": 0.0,
-                        "be_active": False
-                    }
+             active_trades[atm_token] = {
+            "entry": entry_ltp,
+
+            "sl_pts": sl_pts,
+            "tgt_pts": tgt_pts,
+            "time": now,
+            "max_pts": 0.0,
+            "be_active": False,
+            "trig_token": token,
+            "init_do": do,
+            "ask_streak": 0
+        }
+
                     last_alert_time[token] = now
                     last_alert_time[atm_token] = now
 
