@@ -246,9 +246,8 @@ def analyze_strike(name, token, data):
                     )
                     print(msg)
                     send_telegram(msg)
-             active_trades[atm_token] = {
+           active_trades[atm_token] = {
             "entry": entry_ltp,
-
             "sl_pts": sl_pts,
             "tgt_pts": tgt_pts,
             "time": now,
@@ -258,6 +257,10 @@ def analyze_strike(name, token, data):
             "init_do": do,
             "ask_streak": 0
         }
+                 
+
+        
+  
 
                     last_alert_time[token] = now
                     last_alert_time[atm_token] = now
