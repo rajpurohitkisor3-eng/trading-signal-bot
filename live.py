@@ -246,17 +246,9 @@ def analyze_strike(name, token, data):
                     )
                     print(msg)
                     send_telegram(msg)
-           active_trades[atm_token] = {
-            "entry": entry_ltp,
-            "sl_pts": sl_pts,
-            "tgt_pts": tgt_pts,
-            "time": now,
-            "max_pts": 0.0,
-            "be_active": False,
-            "trig_token": token,
-            "init_do": do,
-            "ask_streak": 0
-        }
+                    active_trades[atm_token] = {"entry": entry_ltp, "sl_pts": sl_pts, "tgt_pts": tgt_pts, "time": now, "max_pts": 0.0, "be_active": False, "trig_token": token, "init_do": do, "ask_streak": 0}
+
+           
                  
 
         
