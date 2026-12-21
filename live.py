@@ -31,7 +31,8 @@ def get_strikes_for_atm(atm):
     today=datetime.now().date()
     exps=sorted(list(set(datetime.strptime(i["expiry"],"%d%b%Y").date() for i in instruments_cache if datetime.strptime(i["expiry"],"%d%b%Y").date()>=today)))
     near=exps[0].strftime("%d%b%Y").upper()
-    targets=[atm-200,atm-100,atm,atm+100,atm+200]
+    targets=[atm-400,atm-300,atm-200,atm-100,atm,atm+100,atm+200,atm+300,atm+400]
+
     sel={}
     for i in instruments_cache:
         if i.get("expiry")==near:
@@ -62,9 +63,13 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
     if pts > tr["max_pts"]:
         tr["max_pts"] = pts
 
-    if pts >= 15.0 and not tr.get("be_active"):
+    if pts >= 22.0:
+        tr["sl_pts"] = -10.0
+        tr["be_active"] = True
+    elif pts >= 12.0 and not tr.get("be_active"):
         tr["sl_pts"] = 0.0
-        tr["be_active"] = 
+        tr["be_active"] = True
+ 
 
     total = stats["wins"] + stats["losses"]
 
@@ -109,16 +114,7 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
             send_telegram(msg)
             del active_trades[token]
 
-    # 4. 10m OVER
-    elif elapsed >= 600:
-        msg = (
-            f"⏳ *10m OVER (No Hit)*\n"
-            f"ATM Strike: `{name}` | Net: *{pts} pts*\n"
-            f"Score: *{stats['wins']}W / {stats['losses']}L*"
-        )
-        print(msg)
-        send_telegram(msg)
-        del active_trades[token]
+
 
 
 def analyze_strike(name, token, data):
@@ -143,7 +139,7 @@ def analyze_strike(name, token, data):
         return
         
     h = history[token]
-    if now - h["t"] >= 60:
+    if now - h["t"] >= 180:
         dv, do, dl = max(0, vol - h["v"]), oi - h["o"], ltp - h["l"]
         h["vl"].append(dv)
         if len(h["vl"]) > 10: h["vl"].pop(0)
@@ -165,9 +161,13 @@ def analyze_strike(name, token, data):
         if sqty >= 6 * bqty and ice < 0.10:
             return
             
+        day_doi_limits = {4: 6000, 0: 8000, 1: 10000, 2: 14000, 3: 20000}
+        min_doi = day_doi_limits.get(ist_now.weekday(), 10000)
+
         ss, cs, is_ice = 0, 0, False
-        if do > 0: ss += 35
-        elif do < 0 and dl > 0: cs += 35
+        if do >= min_doi: ss += 35
+        elif do <= -min_doi and dl > 0: cs += 35
+
         
         if dv >= 2.5 * av: ss += 25; cs += 25
         elif dv >= 1.5 * av: ss += 15; cs += 15
@@ -196,7 +196,8 @@ def analyze_strike(name, token, data):
             atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
             atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
             
-            if atm_token and atm_token in history and atm_token not in active_trades:
+            if atm_token and atm_token in history and len(active_trades) == 0:
+
                 entry_ltp = history[atm_token]["l"]
                 if entry_ltp > 0:
                     sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
