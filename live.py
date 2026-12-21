@@ -76,9 +76,11 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
     trig_tok = tr.get("trig_token")
     curr_do = history.get(trig_tok, {}).get("do", init_do)
     is_doi_rev = False
-    if init_do > 0 and curr_do < (init_do * 0.80):
+    if curr_do != 0 and init_do > 0 and curr_do < (init_do * 0.80):
+
         is_doi_rev = True
-    elif init_do < 0 and curr_do > (init_do * 0.80):
+    elif curr_do != 0 and init_do < 0 and curr_do > (init_do * 0.80):
+ 
         is_doi_rev = True
 
     total = stats["wins"] + stats["losses"]
