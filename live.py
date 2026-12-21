@@ -52,6 +52,9 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
         return
     tr = active_trades[token]
     elapsed = int(now - tr["time"])
+    if elapsed < 3:
+        return
+
     mins, secs = divmod(elapsed, 60)
     t_str = f"{mins}m {secs}s" if mins > 0 else f"{secs}s"
 
@@ -61,27 +64,7 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
 
     if pts >= 15.0 and not tr.get("be_active"):
         tr["sl_pts"] = 0.0
-        tr["be_active"] = True
-
-    # --- नया: 1. Bid vs Ask दबाव चेक ---
-    ratio = round(sqty / max(1, bqty), 2)
-    if ratio >= 1.5:
-        tr["ask_streak"] = tr.get("ask_streak", 0) + 1
-    else:
-        tr["ask_streak"] = 0
-    is_bid_weak = (tr["ask_streak"] >= 3)
-
-    # --- नया: 2. dOI रिवर्सल चेक ---
-    init_do = tr.get("init_do", 0)
-    trig_tok = tr.get("trig_token")
-    curr_do = history.get(trig_tok, {}).get("do", init_do)
-    is_doi_rev = False
-    if curr_do != 0 and init_do > 0 and curr_do < (init_do * 0.80):
-
-        is_doi_rev = True
-    elif curr_do != 0 and init_do < 0 and curr_do > (init_do * 0.80):
- 
-        is_doi_rev = True
+        tr["be_active"] = 
 
     total = stats["wins"] + stats["losses"]
 
@@ -99,23 +82,7 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
         send_telegram(msg)
         del active_trades[token]
 
-    # 2. नया: EARLY EXIT (कमज़ोर Bid-Ask या उल्टा dOI होने पर पूरा SL बचने के लिए)
-    elif (is_bid_weak and is_doi_rev and pts <= -4.0) or (pts <= -12.0 and (is_bid_weak or is_doi_rev)):
-        reason = f"Ask Heavy ({ratio}x)" if is_bid_weak else f"dOI Rev ({init_do}→{curr_do})"
-        if is_bid_weak and is_doi_rev:
-            reason = f"Ask ({ratio}x) + dOI Rev"
-        stats["losses"] += 1
-        wr = round((stats["wins"] / (total + 1)) * 100, 1)
-        msg = (
-            f"⚠️ *EARLY EXIT ({pts} pts)*\n"
-            f"ATM Strike: `{name}`\n"
-            f"Entry: ₹{tr['entry']} → Exit: ₹{ltp}\n"
-            f"Reason: *{reason}* | Time: *{t_str}*\n"
-            f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
-        )
-        print(msg)
-        send_telegram(msg)
-        del active_trades[token]
+   
 
     # 3. COST-TO-COST या FULL SL HIT
     elif pts <= -tr["sl_pts"]:
@@ -271,6 +238,8 @@ def monitor_spot(api, sws):
             if abs(na - sub_atm) >= 300:
                 old = list(token_to_name.keys())
                 if old: sws.unsubscribe("s_corr", 3, [{"exchangeType": 4, "tokens": old}])
+                history.clear()
+
                 ns = get_strikes_for_atm(na)
                 token_to_name = {v: k for k, v in ns.items()}
                 sub_atm = na
