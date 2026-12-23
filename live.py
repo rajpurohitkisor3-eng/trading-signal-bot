@@ -276,13 +276,13 @@ def analyze_strike(name, token, data):
     is_c = "CE" in name
     market_trend = None
     score = 0
-
     if ss >= 75:
         market_trend = "BEARISH" if is_c else "BULLISH"
-       score = ss
+        score = ss
     elif cs >= 75 and vol_ratio >= 1.5:
         market_trend = "BULLISH" if is_c else "BEARISH"
         score = cs
+
 
     missing = []
     if ss >= 75:
