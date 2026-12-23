@@ -24,6 +24,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install requests pyotp pandas numpy smartapi-python dhanhq kiteconnect fyers-apiv3 websocket-client logzero
+      - name: Create keys file from Secret
+        env:
+          MY_KEYS_JSON: ${{ secrets.MY_KEYS_JSON }}
+        run: echo "$MY_KEYS_JSON" > my_keys.json
 
       - name: Run Live Script
         run: python live.py
