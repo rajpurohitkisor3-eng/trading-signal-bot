@@ -311,7 +311,7 @@ def analyze_strike(name, token, data):
     if market_trend:
         atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
         atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
-        if atm_token and atm_token in latest_ltp and (now - last_alert_time.get(atm_token, 0) >= 180):
+        if not atm_token or atm_token not in latest_ltp: return
 
 
         entry_ltp = latest_ltp[atm_token]
@@ -335,8 +335,9 @@ def analyze_strike(name, token, data):
             send_telegram(msg)
             last_alert_time[token] = now
             last_alert_time[atm_token] = now
-            active_trades[atm_token] = {"entry": entry_ltp, "sl": sl_price, "tgt": tgt_price, "step": 0, "time": now} 
-            
+            active_trades[atm_token] = {"entry": entry_ltp, "sl": sl_price, "tgt": tgt_price, "step": 0, "time": now}
+
+        
 
 
 def monitor_spot(api, sws):
