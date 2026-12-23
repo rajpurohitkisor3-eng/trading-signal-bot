@@ -15,6 +15,8 @@ CHAT_ID=keys.get("chat_id")
 
 history,last_alert_time,token_to_name,current_atm,instruments_cache={},{},{},0,[]
 latest_ltp = {}
+live_ticks = {}
+
 def send_telegram(msg):
     try:
         requests.post("https://api."+ "telegram.org/bot"+str(BOT_TOKEN)+"/sendMessage",data={"chat_id":CHAT_ID,"text":msg,"parse_mode":"Markdown"},timeout=5)
@@ -200,6 +202,8 @@ latest_ltp[token] = ltp
     oi = data.get("open_interest", 0)
     bqty = data.get("total_buy_quantity", 1)
     sqty = data.get("total_sell_quantity", 1)
+    live_ticks[token] = {"ltp": ltp, "oi": oi, "vol": vol, "bqty": bqty, "sqty": sqty}
+
     check_trade_status(name, token, ltp, now, bqty, sqty)
 
     bid = data["best_5_buy_data"][0]["price"] / 100.0 if data.get("best_5_buy_data") else ltp
@@ -366,6 +370,8 @@ def monitor_spot(api, sws):
                 history.clear()
                 
                 latest_ltp.clear()
+                live_ticks.clear()
+
 
                 ns = get_strikes_for_atm(na)
                 token_to_name = {v: k for k, v in ns.items()}
@@ -375,6 +381,97 @@ def monitor_spot(api, sws):
         except Exception as e:
             print("Rebal Err:", e)
 
+import csv
+
+def send_telegram_file(file_path, caption=""):
+    try:
+        url = "https://api." + f"telegram.org/bot{BOT_TOKEN}/sendDocument"
+
+
+        with open(file_path, "rb") as f:
+            requests.post(url, data={"chat_id": CHAT_ID, "caption": caption}, files={"document": f}, timeout=20)
+        print("Report CSV Sent!")
+    except Exception as e:
+        print("CSV Send Err:", e)
+
+def market_xray_tracker(api):
+    records = []
+    sent_today = ""
+    while True:
+        time.sleep(180)
+        try:
+            ist_now = datetime.utcnow() + timedelta(hours=5, minutes=30)
+            cur_hm = ist_now.hour * 100 + ist_now.minute
+            today_str = ist_now.strftime("%Y-%m-%d")
+
+            if cur_hm >= 1535 and sent_today != today_str and len(records) > 0:
+                fname = f"Sensex_Study_{today_str}.csv"
+                with open(fname, "w", newline="", encoding="utf-8") as f:
+                    writer = csv.DictWriter(f, fieldnames=records[0].keys())
+                    writer.writeheader()
+                    writer.writerows(records)
+                send_telegram_file(fname, f"📊 *Sensex 3-Min X-Ray Report ({today_str})*\nTotal Snapshots: {len(records)}")
+                sent_today = today_str
+                records.clear()
+                live_ticks.clear()
+                if os.path.exists(fname):
+                    os.remove(fname)
+                continue
+
+            if cur_hm < 920 or cur_hm > 1530:
+                continue
+
+            sp = round(api.ltpData("BSE", "SENSEX", "99919000")["data"]["ltp"], 2)
+            atm = round(sp / 100) * 100
+            ce_name, pe_name = f"{atm}_CE", f"{atm}_PE"
+            ce_t = next((t for t, n in token_to_name.items() if n == ce_name), None)
+            pe_t = next((t for t, n in token_to_name.items() if n == pe_name), None)
+
+            ce_d = live_ticks.get(ce_t, {})
+            pe_d = live_ticks.get(pe_t, {})
+            ce_doi = history.get(ce_t, {}).get("do", 0)
+            pe_doi = history.get(pe_t, {}).get("do", 0)
+
+            b_total = ce_d.get("bqty", 0) + pe_d.get("bqty", 0)
+            s_total = ce_d.get("sqty", 0) + pe_d.get("sqty", 0)
+            pressure = f"Buy:{round(b_total/max(1,s_total), 2)}x"
+
+            state = "NORMAL"
+            if len(records) >= 1:
+                diff_3m = sp - records[-1]["Sensex_Spot"]
+                if diff_3m <= -55: state = "SHARP_FALL"
+                elif diff_3m >= 55: state = "SHARP_RISE"
+                elif len(records) >= 4:
+                    range_15m = max(r["Sensex_Spot"] for r in records[-4:]) - min(r["Sensex_Spot"] for r in records[-4:])
+                    if range_15m <= 55: state = "SIDEWAYS_TRAP"
+                    elif records[-2]["Market_State"] == "SHARP_FALL" and diff_3m >= 35: state = "BULL_REVERSAL"
+                    elif records[-2]["Market_State"] == "SHARP_RISE" and diff_3m <= -35: state = "BEAR_REVERSAL"
+
+            row = {
+                "Time": ist_now.strftime("%H:%M:%S"),
+                "Sensex_Spot": sp,
+                "Market_State": state,
+                "ATM_Strike": atm,
+                "CE_LTP": ce_d.get("ltp", 0),
+                "PE_LTP": pe_d.get("ltp", 0),
+                "CE_dOI": ce_doi,
+                "PE_dOI": pe_doi,
+                "Order_Pressure": pressure,
+                "After_9Min_Spot_Move": "Pending",
+                "After_9Min_Result": "Pending"
+            }
+            records.append(row)
+
+            if len(records) >= 4:
+                old = records[-4]
+                move = round(sp - old["Sensex_Spot"], 2)
+                old["After_9Min_Spot_Move"] = f"{move:+}"
+                if move >= 45: old["After_9Min_Result"] = "CE_PROFIT_MOVE"
+                elif move <= -45: old["After_9Min_Result"] = "PE_PROFIT_MOVE"
+                else: old["After_9Min_Result"] = "SIDEWAYS_NO_MOVE"
+
+        except Exception as e:
+            print("XRay Err:", e)
 
 def start_bot():
     global current_atm,token_to_name
@@ -398,6 +495,8 @@ def start_bot():
         send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
         sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(st.values())}])
         threading.Thread(target=monitor_spot,args=(api,sws),daemon=True).start()
+        threading.Thread(target=market_xray_tracker, args=(api,), daemon=True).start()
+
     sws.on_open,sws.on_data,sws.on_error=on_open,on_data,lambda w,e:print("WS Err:",e)
     sws.connect()
 
