@@ -205,9 +205,8 @@ sqty = data.get("total_sell_quantity", 1)
 live_ticks[token] = {"ltp": ltp, "oi": oi, "vol": vol, "bqty": bqty, "sqty": sqty}
 
 check_trade_status(name, token, ltp, now, bqty, sqty)
-
-    bid = data["best_5_buy_data"][0]["price"] / 100.0 if data.get("best_5_buy_data") else ltp
-    ask = data["best_5_sell_data"][0]["price"] / 100.0 if data.get("best_5_sell_data") else ltp
+bid = data["best_5_buy_data"][0]["price"] / 100.0 if data.get("best_5_buy_data") else ltp
+ask = data["best_5_sell_data"][0]["price"] / 100.0 if data.get("best_5_sell_data") else ltp
     
     if token not in history:
         history[token] = {"t": now, "v": vol, "o": oi, "l": ltp, "vl": [], "do": 0, "ticks": []}
