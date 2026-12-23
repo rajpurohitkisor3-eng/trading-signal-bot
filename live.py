@@ -257,13 +257,10 @@ def analyze_strike(name, token, data):
         4: 12000
     }
     min_doi = day_doi_limits.get(ist_now.weekday(), 25000)
-
-
-        ss, cs, is_ice = 0, 0, False
+    ss, cs, is_ice = 0, 0, False
         if do >= min_doi: ss += 35
         elif do <= -min_doi and dl > 0: cs += 35
 
-        
         if dv >= 2.5 * av: ss += 25; cs += 25
         elif dv >= 1.5 * av: ss += 15; cs += 15
         if ice >= 2.0 and dl <= 0: ss += 25; is_ice = True
@@ -271,85 +268,73 @@ def analyze_strike(name, token, data):
         if bqty >= 2.0 * sqty: cs += 25
         if dl <= 0: ss += 15
         if dl > 0: cs += 15
-        
+
         vol_ratio = round(dv / av, 1)
-        if vol_ratio < 1.3 or (now - last_alert_time.get(token, 0) < 300):
+        if vol_ratio < 1.3 or (now - last_alert_time.get(token, 0) < 180):
             return
-            
+
         is_c = "CE" in name
         market_trend = None
         score = 0
-        
+
         if ss >= 75:
             market_trend = "BEARISH" if is_c else "BULLISH"
             score = ss
         elif cs >= 75 and vol_ratio >= 1.5:
             market_trend = "BULLISH" if is_c else "BEARISH"
             score = cs
-    missing = []
-    if ss >= 75:
-        if do < min_doi: missing.append("dOI(-35)")
-        if dv < 1.5 * av: missing.append("Vol(-25)")
-        elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
-        if not (ice >= 2.0 and dl <= 0):
-            if sqty >= 2.0 * bqty: missing.append("NoIce(-5)")
-            else: missing.append("Pressure(-25)")
-        if dl > 0: missing.append("PriceDrop(-15)")
-    else:
-        if not (do <= -min_doi and dl > 0): missing.append("dOI_Exit(-35)")
-        if dv < 1.5 * av: missing.append("Vol(-25)")
-        elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
-        if bqty < 2.0 * sqty: missing.append("BuyQty(-25)")
-        if dl <= 0: missing.append("PriceUp(-15)")
-    missing_txt = ", ".join(missing) if missing else "None (All Strong ✅)"
 
-        
+        missing = []
+        if ss >= 75:
+            if do < min_doi: missing.append("dOI(-35)")
+            if dv < 1.5 * av: missing.append("Vol(-25)")
+            elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
+            if not (ice >= 2.0 and dl <= 0):
+                if sqty >= 2.0 * bqty: missing.append("NoIce(-5)")
+                else: missing.append("Pressure(-25)")
+            if dl > 0: missing.append("PriceDrop(-15)")
+        else:
+            if not (do <= -min_doi and dl > 0): missing.append("dOI_Exit(-35)")
+            if dv < 1.5 * av: missing.append("Vol(-25)")
+            elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
+            if bqty < 2.0 * sqty: missing.append("BuyQty(-25)")
+            if dl <= 0: missing.append("PriceUp(-15)")
+        missing_txt = ", ".join(missing) if missing else "None (All Strong ✅)"
+
         trend = get_sensex_3m_trend()
         if trend["ema9"] > 0:
-            if market_trend == "BULLISH" and not (trend["close"] > trend["ema9"]):
+            if market_trend == "BULLISH" and trend["spot"] < trend["ema9"]:
                 return
-            if market_trend == "BEARISH" and not (trend["close"] < trend["ema9"]):
+            if market_trend == "BEARISH" and trend["spot"] > trend["ema9"]:
                 return
 
-
-
-            
         if market_trend:
             atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
             atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
-            
-            if atm_token and atm_token in latest_ltp and len(active_trades) == 0:
 
+            if atm_token and atm_token in latest_ltp and (now - last_alert_time.get(atm_token, 0) >= 180):
                 entry_ltp = latest_ltp[atm_token]
                 if entry_ltp > 0:
                     sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
                     tgt_price = round(entry_ltp + tgt_pts, 2)
                     sl_price = round(entry_ltp - sl_pts, 2)
-                    action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
-                    
+                    action_label = "MARKET BUY (CALL)" if market_trend == "BULLISH" else "MARKET BUY (PUT)"
+
                     msg = (
-                        f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
+                        f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n\n"
                         f"ATM Strike: `{atm_strike}`\n"
                         f"Action: *{action_label}*\n"
                         f"ATM Premium: *₹{entry_ltp}*\n"
                         f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
                         f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                        f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
+                        f"Trigger on: `{name}` | Vol: {vol_ratio}x | dOI: {do:+}"
                         f"\nMissing: {missing_txt}"
-
                     )
                     print(msg)
                     send_telegram(msg)
-                    active_trades[atm_token] = {"entry": entry_ltp, "sl_pts": sl_pts, "tgt_pts": tgt_pts, "time": now, "max_pts": 0.0, "be_active": False, "trig_token": token, "init_do": do, "ask_streak": 0}
-
-           
-                 
-
-        
-  
-
                     last_alert_time[token] = now
                     last_alert_time[atm_token] = now
+                    active_trades[atm_token] = {"entry": entry_ltp, "sl": sl_price, "tgt": tgt_price, "step": 0, "time": now}
 
 def monitor_spot(api, sws):
     global api_client
