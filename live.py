@@ -191,7 +191,7 @@ def analyze_strike(name, token, data):
     now = time.time()
     ltp = data.get("last_traded_price", 0) / 100.0
     if ltp <= 0:
-    return
+        return
         
     latest_ltp[token] = ltp
 
