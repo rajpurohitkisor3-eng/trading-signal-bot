@@ -1,5 +1,7 @@
 import os,json,time,threading,requests,pyotp
-from datetime import datetime
+from datetime import datetime, timedelta
+import pandas as pd
+
 from SmartApi import SmartConnect
 from SmartApi.smartWebSocketV2 import SmartWebSocketV2
 
@@ -113,6 +115,72 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
             print(msg)
             send_telegram(msg)
             del active_trades[token]
+api_client = None
+last_trend_check = 0
+cached_trend = {"ema9": 0, "st_dir": 0, "close": 0}
+
+def get_sensex_3m_trend():
+    global last_trend_check, cached_trend
+    if api_client is None:
+        return cached_trend
+    if time.time() - last_trend_check < 15 and cached_trend["ema9"] > 0:
+        return cached_trend
+
+    try:
+        to_date = datetime.now().strftime("%Y-%m-%d %H:%M")
+        from_date = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d 09:15")
+        params = {
+            "exchange": "BSE",
+            "symboltoken": "99919000",
+            "interval": "THREE_MINUTE",
+            "fromdate": from_date,
+            "todate": to_date
+        }
+        res = api_client.getCandleData(params)
+        if not res or not res.get("data"):
+            return cached_trend
+
+        df = pd.DataFrame(res["data"], columns=["time", "open", "high", "low", "close", "volume"])
+        df[["open", "high", "low", "close"]] = df[["open", "high", "low", "close"]].astype(float)
+
+        df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
+
+        period, mult = 10, 3.0
+        hl2 = (df["high"] + df["low"]) / 2.0
+        tr = pd.concat([
+            df["high"] - df["low"],
+            (df["high"] - df["close"].shift(1)).abs(),
+            (df["low"] - df["close"].shift(1)).abs()
+        ], axis=1).max(axis=1)
+        atr = tr.ewm(alpha=1/period, adjust=False).mean()
+
+        upper = hl2 + mult * atr
+        lower = hl2 - mult * atr
+        st_dir = [1] * len(df)
+        final_upper = upper.copy()
+        final_lower = lower.copy()
+
+        for i in range(1, len(df)):
+            final_upper.iloc[i] = upper.iloc[i] if (upper.iloc[i] < final_upper.iloc[i-1] or df["close"].iloc[i-1] > final_upper.iloc[i-1]) else final_upper.iloc[i-1]
+            final_lower.iloc[i] = lower.iloc[i] if (lower.iloc[i] > final_lower.iloc[i-1] or df["close"].iloc[i-1] < final_lower.iloc[i-1]) else final_lower.iloc[i-1]
+
+            if st_dir[i-1] == 1:
+                st_dir[i] = -1 if df["close"].iloc[i] < final_lower.iloc[i] else 1
+            else:
+                st_dir[i] = 1 if df["close"].iloc[i] > final_upper.iloc[i] else -1
+
+        last_row = df.iloc[-1]
+        cached_trend = {
+            "close": last_row["close"],
+            "ema9": round(last_row["ema9"], 2),
+            "st_dir": st_dir[-1]
+        }
+        last_trend_check = time.time()
+    except Exception as e:
+        print("Trend Filter Error:", e)
+
+    return cached_trend
+ 
 
 
 
@@ -191,6 +259,15 @@ def analyze_strike(name, token, data):
         elif cs >= 75 and vol_ratio >= 1.5:
             market_trend = "BULLISH" if is_c else "BEARISH"
             score = cs
+        
+        trend = get_sensex_3m_trend()
+        if trend["ema9"] > 0:
+            if market_trend == "BULLISH" and not (trend["close"] > trend["ema9"] and trend["st_dir"] == 1):
+                return
+            if market_trend == "BEARISH" and not (trend["close"] < trend["ema9"] and trend["st_dir"] == -1):
+                return
+
+
             
         if market_trend:
             atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
@@ -228,6 +305,9 @@ def analyze_strike(name, token, data):
                     last_alert_time[atm_token] = now
 
 def monitor_spot(api, sws):
+    global api_client
+    api_client = api
+
     global current_atm, token_to_name
     sub_atm = current_atm
     while True:
