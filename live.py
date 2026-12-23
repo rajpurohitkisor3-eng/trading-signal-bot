@@ -14,7 +14,7 @@ BOT_TOKEN=keys.get("bot_token")
 CHAT_ID=keys.get("chat_id")
 
 history,last_alert_time,token_to_name,current_atm,instruments_cache={},{},{},0,[]
-
+latest_ltp = {}
 def send_telegram(msg):
     try:
         requests.post("https://api."+ "telegram.org/bot"+str(BOT_TOKEN)+"/sendMessage",data={"chat_id":CHAT_ID,"text":msg,"parse_mode":"Markdown"},timeout=5)
@@ -191,6 +191,9 @@ def analyze_strike(name, token, data):
     if ltp <= 0:
         return
         
+latest_ltp[token] = ltp
+
+        
 
     
     vol = data.get("volume_trade_for_the_day", 0)
@@ -203,34 +206,55 @@ def analyze_strike(name, token, data):
     ask = data["best_5_sell_data"][0]["price"] / 100.0 if data.get("best_5_sell_data") else ltp
     
     if token not in history:
-        history[token] = {"t": now, "v": vol, "o": oi, "l": ltp, "vl": []}
+        history[token] = {"t": now, "v": vol, "o": oi, "l": ltp, "vl": [], "do": 0, "ticks": []}
         return
-        
-    h = history[token]
-    if now - h["t"] >= 180:
-        dv, do, dl = max(0, vol - h["v"]), oi - h["o"], ltp - h["l"]
-        h["vl"].append(dv)
-        if len(h["vl"]) > 10: h["vl"].pop(0)
-        av = sum(h["vl"]) / len(h["vl"]) if h["vl"] else 1
-        h["t"], h["v"], h["o"], h["l"] = now, vol, oi, ltp
-        h["do"] = do
 
-        # भारतीय समय (IST) के अनुसार सुबह 9:25 AM से दोपहर 2:55 PM तक ही नए सिग्नल
-        ist_now = datetime.utcfromtimestamp(now + 19800)
-        cur_hm = ist_now.hour * 100 + ist_now.minute
-        if cur_hm < 925 or cur_hm > 1455:
-            return
-            
-        spread = round(ask - bid, 2)
-        if len(h["vl"]) < 2 or av == 0 or spread > 5.0:
-            return
-            
-        ice = dv / max(1, sqty)
-        if sqty >= 6 * bqty and ice < 0.10:
-            return
-            
-        day_doi_limits = {4: 6000, 0: 8000, 1: 10000, 2: 14000, 3: 20000}
-        min_doi = day_doi_limits.get(ist_now.weekday(), 10000)
+    h = history[token]
+    h["ticks"].append((now, vol, oi, ltp))
+    
+    while h["ticks"] and (now - h["ticks"][0][0] > 180):
+        h["ticks"].pop(0)
+
+    if now - h["ticks"][0][0] < 15:
+        return
+
+    base_t, base_v, base_o, base_l = h["ticks"][0]
+    dv = max(0, vol - base_v)
+    do = oi - base_o
+    dl = round(ltp - base_l, 2)
+
+    if now - h["t"] >= 180:
+        cycle_dv = max(0, vol - h["v"])
+        h["vl"].append(cycle_dv)
+        if len(h["vl"]) > 10:
+            h["vl"].pop(0)
+        h["t"], h["v"], h["o"], h["l"] = now, vol, oi, ltp
+
+    av = (sum(h["vl"]) / len(h["vl"])) if h["vl"] else max(1, dv * 0.6)
+    h["do"] = do
+
+    ist_now = datetime.utcnow() + timedelta(hours=5, minutes=30)
+    cur_hm = ist_now.hour * 100 + ist_now.minute
+    if cur_hm < 925 or cur_hm > 1455:
+        return
+
+    spread = round(ask - bid, 2)
+    if av == 0 or spread > 15:
+        return
+
+    ice = dv / max(1, sqty)
+    if sqty >= 6 * bqty and ice < 0.25:
+        return
+
+    day_doi_limits = {
+        0: 15000,
+        1: 20000,
+        2: 40000,
+        3: 65000,
+        4: 12000
+    }
+    min_doi = day_doi_limits.get(ist_now.weekday(), 25000)
+
 
         ss, cs, is_ice = 0, 0, False
         if do >= min_doi: ss += 35
@@ -259,6 +283,23 @@ def analyze_strike(name, token, data):
         elif cs >= 75 and vol_ratio >= 1.5:
             market_trend = "BULLISH" if is_c else "BEARISH"
             score = cs
+    missing = []
+    if ss >= 75:
+        if do < min_doi: missing.append("dOI(-35)")
+        if dv < 1.5 * av: missing.append("Vol(-25)")
+        elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
+        if not (ice >= 2.0 and dl <= 0):
+            if sqty >= 2.0 * bqty: missing.append("NoIce(-5)")
+            else: missing.append("Pressure(-25)")
+        if dl > 0: missing.append("PriceDrop(-15)")
+    else:
+        if not (do <= -min_doi and dl > 0): missing.append("dOI_Exit(-35)")
+        if dv < 1.5 * av: missing.append("Vol(-25)")
+        elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
+        if bqty < 2.0 * sqty: missing.append("BuyQty(-25)")
+        if dl <= 0: missing.append("PriceUp(-15)")
+    missing_txt = ", ".join(missing) if missing else "None (All Strong ✅)"
+
         
         trend = get_sensex_3m_trend()
         if trend["ema9"] > 0:
@@ -274,9 +315,9 @@ def analyze_strike(name, token, data):
             atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
             atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
             
-            if atm_token and atm_token in history and len(active_trades) == 0:
+            if atm_token and atm_token in latest_ltp and len(active_trades) == 0:
 
-                entry_ltp = history[atm_token]["l"]
+                entry_ltp = latest_ltp[atm_token]
                 if entry_ltp > 0:
                     sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
                     tgt_price = round(entry_ltp + tgt_pts, 2)
@@ -291,6 +332,8 @@ def analyze_strike(name, token, data):
                         f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
                         f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
                         f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
+                        f"\nMissing: {missing_txt}"
+
                     )
                     print(msg)
                     send_telegram(msg)
@@ -321,6 +364,8 @@ def monitor_spot(api, sws):
                 old = list(token_to_name.keys())
                 if old: sws.unsubscribe("s_corr", 3, [{"exchangeType": 4, "tokens": old}])
                 history.clear()
+                
+                latest_ltp.clear()
 
                 ns = get_strikes_for_atm(na)
                 token_to_name = {v: k for k, v in ns.items()}
