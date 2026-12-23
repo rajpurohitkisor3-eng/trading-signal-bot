@@ -311,29 +311,31 @@ def analyze_strike(name, token, data):
     if market_trend:
         atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
         atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
-            if atm_token and atm_token in latest_ltp and (now - last_alert_time.get(atm_token, 0) >= 180):
-                entry_ltp = latest_ltp[atm_token]
-                if entry_ltp > 0:
-                    sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
-                    tgt_price = round(entry_ltp + tgt_pts, 2)
-                    sl_price = round(entry_ltp - sl_pts, 2)
-                    action_label = "MARKET BUY (CALL)" if market_trend == "BULLISH" else "MARKET BUY (PUT)"
+        if atm_token and atm_token in latest_ltp and (now - last_alert_time.get(atm_token, 0) >= 180):
+    entry_ltp = latest_ltp[atm_token]
+    if entry_ltp > 0:
+        sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
+        tgt_price = round(entry_ltp + tgt_pts, 2)
+        sl_price = round(entry_ltp - sl_pts, 2)
+        action_label = "MARKET BUY (CALL)" if market_trend == "BULLISH" else "MARKET BUY (PUT)"
 
-                    msg = (
-                        f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n\n"
-                        f"ATM Strike: `{atm_strike}`\n"
-                        f"Action: *{action_label}*\n"
-                        f"ATM Premium: *₹{entry_ltp}*\n"
-                        f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
-                        f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                        f"Trigger on: `{name}` | Vol: {vol_ratio}x | dOI: {do:+}"
-                        f"\nMissing: {missing_txt}"
-                    )
-                    print(msg)
-                    send_telegram(msg)
-                    last_alert_time[token] = now
-                    last_alert_time[atm_token] = now
-                    active_trades[atm_token] = {"entry": entry_ltp, "sl": sl_price, "tgt": tgt_price, "step": 0, "time": now}
+        msg = (
+            f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n\n"
+            f"ATM Strike: `{atm_strike}`\n"
+            f"Action: *{action_label}*\n"
+            f"ATM Premium: *₹{entry_ltp}*\n"
+            f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
+            f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
+            f"Trigger on: `{name}` | Vol: {vol_ratio}x | dOI: {do:+}"
+            f"\nMissing: {missing_txt}"
+        )
+        print(msg)
+        send_telegram(msg)
+        last_alert_time[token] = now
+        last_alert_time[atm_token] = now
+        active_trades[atm_token] = {"entry": entry_ltp, "sl": sl_price, "tgt": tgt_price, "step": 0, "time": now}
+
+            
 
 
 def monitor_spot(api, sws):
