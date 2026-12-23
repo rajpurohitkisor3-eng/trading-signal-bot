@@ -262,10 +262,11 @@ def analyze_strike(name, token, data):
         
         trend = get_sensex_3m_trend()
         if trend["ema9"] > 0:
-            if market_trend == "BULLISH" and not (trend["close"] > trend["ema9"] and trend["st_dir"] == 1):
+            if market_trend == "BULLISH" and not (trend["close"] > trend["ema9"]):
                 return
-            if market_trend == "BEARISH" and not (trend["close"] < trend["ema9"] and trend["st_dir"] == -1):
+            if market_trend == "BEARISH" and not (trend["close"] < trend["ema9"]):
                 return
+
 
 
             
