@@ -198,13 +198,13 @@ latest_ltp[token] = ltp
         
 
     
-    vol = data.get("volume_trade_for_the_day", 0)
-    oi = data.get("open_interest", 0)
-    bqty = data.get("total_buy_quantity", 1)
-    sqty = data.get("total_sell_quantity", 1)
-    live_ticks[token] = {"ltp": ltp, "oi": oi, "vol": vol, "bqty": bqty, "sqty": sqty}
+vol = data.get("volume_trade_for_the_day", 0)
+oi = data.get("open_interest", 0)
+bqty = data.get("total_buy_quantity", 1)
+sqty = data.get("total_sell_quantity", 1)
+live_ticks[token] = {"ltp": ltp, "oi": oi, "vol": vol, "bqty": bqty, "sqty": sqty}
 
-    check_trade_status(name, token, ltp, now, bqty, sqty)
+check_trade_status(name, token, ltp, now, bqty, sqty)
 
     bid = data["best_5_buy_data"][0]["price"] / 100.0 if data.get("best_5_buy_data") else ltp
     ask = data["best_5_sell_data"][0]["price"] / 100.0 if data.get("best_5_sell_data") else ltp
