@@ -125,10 +125,12 @@ def get_sensex_3m_trend():
     global last_trend_check, cached_trend
     if api_client is None:
         return cached_trend
-    if time.time() - last_trend_check < 15 and cached_trend["ema9"] > 0:
+    if time.time() - last_trend_check < 15:
         return cached_trend
 
+    last_trend_check = time.time()
     try:
+    
         to_date = datetime.now().strftime("%Y-%m-%d %H:%M")
         from_date = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d 09:15")
         params = {
@@ -177,11 +179,11 @@ def get_sensex_3m_trend():
             "ema9": round(last_row["ema9"], 2),
             "st_dir": st_dir[-1]
         }
-        last_trend_check = time.time()
     except Exception as e:
         print("Trend Filter Error:", e)
 
     return cached_trend
+    
  
 
 
@@ -461,9 +463,12 @@ def market_xray_tracker(api):
         except Exception as e:
             print("XRay Err:", e)
 
+bot_initialized = False
+
 def start_bot():
-    global current_atm,token_to_name
+    global current_atm,token_to_name...
     print("Logging in...")
+
     api=SmartConnect(api_key=API_KEY)
     ses=api.generateSession(CLIENT_ID,PIN,pyotp.TOTP(TOTP_SECRET).now())
     if not ses["status"]: print("Login Failed:",ses);return
@@ -479,13 +484,22 @@ def start_bot():
         t=m.get("token")
         if t in token_to_name: analyze_strike(token_to_name[t],t,m)
     def on_open(w):
+        global bot_initialized
         print("Live Connected!")
-        send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
-        sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(st.values())}])
-        threading.Thread(target=monitor_spot,args=(api,sws),daemon=True).start()
-        threading.Thread(target=market_xray_tracker, args=(api,), daemon=True).start()
-
-    sws.on_open,sws.on_data,sws.on_error=on_open,on_data,lambda w,e:print("WS Err:",e)
+        sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(token_to_name.keys())}])
+        if not bot_initialized:
+            bot_initialized = True
+            send_telegram(f"Sensex Pro Bot Started! ...")
+            threading.Thread(target=monitor_spot,args=(api,sws),daemon=True).start()
+            threading.Thread(target=market_xray_tracker,args=(api,),daemon=True).start()
+    sws.on_open, sws.on_data, sws.on_error = on_open, on_data, lambda w, e: print("WS Err:", e)
     sws.connect()
 
-if __name__=="__main__": start_bot()
+if __name__ == "__main__":
+    while True:
+        try:
+            start_bot()
+        except Exception as e:
+            print("Bot Restarting in 5s:", e)
+        time.sleep(5)
+    
