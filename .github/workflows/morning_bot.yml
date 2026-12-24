@@ -3,7 +3,7 @@ name: Auto Morning Trading Signal
 on:
   schedule:
     # रोज़ सुबह 9:00 AM IST (3:30 AM UTC) सोमवार से शुक्रवार
-    - cron: '30 3 * * 1-5'
+    - cron: '25 3 * * 1-5'
   workflow_dispatch:
 
 jobs:
