@@ -466,7 +466,7 @@ def market_xray_tracker(api):
 bot_initialized = False
 
 def start_bot():
-    global current_atm,token_to_name...
+    global current_atm,token_to_name
     print("Logging in...")
 
     api=SmartConnect(api_key=API_KEY)
