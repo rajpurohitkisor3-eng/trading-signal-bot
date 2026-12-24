@@ -254,8 +254,8 @@ def analyze_strike(name, token, data):
     day_doi_limits = {
         0: 15000,
         1: 20000,
-        2: 40000,
-        3: 65000,
+        2: 25000,
+        3: 35000,
         4: 12000
     }
     min_doi = day_doi_limits.get(ist_now.weekday(), 25000)
