@@ -180,9 +180,18 @@ def analyze_strike(name, token, data):
     if len(active_trades) > 0:
         return
 
-    # Bid-Ask Spread अधिकतम ₹1.50 तक ही मान्य
+    # प्रीमियम (LTP) के हिसाब से ऑटोमैटिक Spread और dOI लिमिट
+    if ltp >= 500:
+        max_spread, min_doi = 4.0, 15000
+    elif ltp >= 250:
+        max_spread, min_doi = 2.5, 30000
+    elif ltp >= 120:
+        max_spread, min_doi = 1.5, 50000
+    else:
+        max_spread, min_doi = 1.0, 75000
+
     spread = round(ask - bid, 2)
-    if spread > 1.5 or spread < 0:
+    if spread > max_spread or spread < 0:
         return
 
     dv = max(0, vol - base_v)
@@ -193,11 +202,7 @@ def analyze_strike(name, token, data):
     ice = dv / max(1, sqty)
     if sqty >= 6 * bqty and ice < 0.10:
         return
-
-    # वीकली dOI लिमिट (Fri: 30k, Mon: 40k, Tue: 50k, Wed: 60k, Thu: 70k)
-    day_doi_limits = {4: 30000, 0: 40000, 1: 50000, 2: 60000, 3: 70000}
-    min_doi = day_doi_limits.get(ist_now.weekday(), 40000)
-
+ 
     ss, cs = 0, 0
     # dl का सही नियम: कीमत गिरने (dl < 0) पर ही राइटिंग स्कोर, रुकी हुई (dl == 0) पर नहीं
     if do >= min_doi and dl < 0:
