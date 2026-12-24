@@ -1,7 +1,5 @@
 import os,json,time,threading,requests,pyotp
-from datetime import datetime, timedelta
-import pandas as pd
-
+from datetime import datetime
 from SmartApi import SmartConnect
 from SmartApi.smartWebSocketV2 import SmartWebSocketV2
 
@@ -14,8 +12,6 @@ BOT_TOKEN=keys.get("bot_token")
 CHAT_ID=keys.get("chat_id")
 
 history,last_alert_time,token_to_name,current_atm,instruments_cache={},{},{},0,[]
-latest_ltp = {}
-live_ticks = {}
 
 def send_telegram(msg):
     try:
@@ -117,74 +113,6 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
             print(msg)
             send_telegram(msg)
             del active_trades[token]
-api_client = None
-last_trend_check = 0
-cached_trend = {"ema9": 0, "st_dir": 0, "close": 0}
-
-def get_sensex_3m_trend():
-    global last_trend_check, cached_trend
-    if api_client is None:
-        return cached_trend
-    if time.time() - last_trend_check < 15:
-        return cached_trend
-
-    last_trend_check = time.time()
-    try:
-    
-        to_date = datetime.now().strftime("%Y-%m-%d %H:%M")
-        from_date = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d 09:15")
-        params = {
-            "exchange": "BSE",
-            "symboltoken": "99919000",
-            "interval": "THREE_MINUTE",
-            "fromdate": from_date,
-            "todate": to_date
-        }
-        res = api_client.getCandleData(params)
-        if not res or not res.get("data"):
-            return cached_trend
-
-        df = pd.DataFrame(res["data"], columns=["time", "open", "high", "low", "close", "volume"])
-        df[["open", "high", "low", "close"]] = df[["open", "high", "low", "close"]].astype(float)
-
-        df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
-
-        period, mult = 10, 3.0
-        hl2 = (df["high"] + df["low"]) / 2.0
-        tr = pd.concat([
-            df["high"] - df["low"],
-            (df["high"] - df["close"].shift(1)).abs(),
-            (df["low"] - df["close"].shift(1)).abs()
-        ], axis=1).max(axis=1)
-        atr = tr.ewm(alpha=1/period, adjust=False).mean()
-
-        upper = hl2 + mult * atr
-        lower = hl2 - mult * atr
-        st_dir = [1] * len(df)
-        final_upper = upper.copy()
-        final_lower = lower.copy()
-
-        for i in range(1, len(df)):
-            final_upper.iloc[i] = upper.iloc[i] if (upper.iloc[i] < final_upper.iloc[i-1] or df["close"].iloc[i-1] > final_upper.iloc[i-1]) else final_upper.iloc[i-1]
-            final_lower.iloc[i] = lower.iloc[i] if (lower.iloc[i] > final_lower.iloc[i-1] or df["close"].iloc[i-1] < final_lower.iloc[i-1]) else final_lower.iloc[i-1]
-
-            if st_dir[i-1] == 1:
-                st_dir[i] = -1 if df["close"].iloc[i] < final_lower.iloc[i] else 1
-            else:
-                st_dir[i] = 1 if df["close"].iloc[i] > final_upper.iloc[i] else -1
-
-        last_row = df.iloc[-1]
-        cached_trend = {
-            "close": last_row["close"],
-            "ema9": round(last_row["ema9"], 2),
-            "st_dir": st_dir[-1]
-        }
-    except Exception as e:
-        print("Trend Filter Error:", e)
-
-    return cached_trend
-    
- 
 
 
 
@@ -195,157 +123,111 @@ def analyze_strike(name, token, data):
     if ltp <= 0:
         return
         
-    latest_ltp[token] = ltp
-
-        
 
     
     vol = data.get("volume_trade_for_the_day", 0)
     oi = data.get("open_interest", 0)
     bqty = data.get("total_buy_quantity", 1)
     sqty = data.get("total_sell_quantity", 1)
-    live_ticks[token] = {"ltp": ltp, "oi": oi, "vol": vol, "bqty": bqty, "sqty": sqty}
-
     check_trade_status(name, token, ltp, now, bqty, sqty)
+
     bid = data["best_5_buy_data"][0]["price"] / 100.0 if data.get("best_5_buy_data") else ltp
     ask = data["best_5_sell_data"][0]["price"] / 100.0 if data.get("best_5_sell_data") else ltp
     
     if token not in history:
-        history[token] = {"t": now, "v": vol, "o": oi, "l": ltp, "vl": [], "do": 0, "ticks": []}
+        history[token] = {"t": now, "v": vol, "o": oi, "l": ltp, "vl": []}
         return
-
+        
     h = history[token]
-    h["ticks"].append((now, vol, oi, ltp))
-    
-    while h["ticks"] and (now - h["ticks"][0][0] > 180):
-        h["ticks"].pop(0)
-
-    if now - h["ticks"][0][0] < 15:
-        return
-
-    base_t, base_v, base_o, base_l = h["ticks"][0]
-    dv = max(0, vol - base_v)
-    do = oi - base_o
-    dl = round(ltp - base_l, 2)
-
     if now - h["t"] >= 180:
-        cycle_dv = max(0, vol - h["v"])
-        h["vl"].append(cycle_dv)
-        if len(h["vl"]) > 10:
-            h["vl"].pop(0)
+        dv, do, dl = max(0, vol - h["v"]), oi - h["o"], ltp - h["l"]
+        h["vl"].append(dv)
+        if len(h["vl"]) > 10: h["vl"].pop(0)
+        av = sum(h["vl"]) / len(h["vl"]) if h["vl"] else 1
         h["t"], h["v"], h["o"], h["l"] = now, vol, oi, ltp
+        h["do"] = do
 
-    av = (sum(h["vl"]) / len(h["vl"])) if h["vl"] else max(1, dv * 0.6)
-    h["do"] = do
-
-    ist_now = datetime.utcnow() + timedelta(hours=5, minutes=30)
-    cur_hm = ist_now.hour * 100 + ist_now.minute
-    if cur_hm < 925 or cur_hm > 1455:
-        return
-
-    spread = round(ask - bid, 2)
-    if av == 0 or spread > 15:
-        return
-
-    ice = dv / max(1, sqty)
-    if sqty >= 6 * bqty and ice < 0.25:
-        return
-
-    day_doi_limits = {
-        0: 15000,
-        1: 20000,
-        2: 25000,
-        3: 35000,
-        4: 12000
-    }
-    min_doi = day_doi_limits.get(ist_now.weekday(), 25000)
-    ss, cs, is_ice = 0, 0, False
-    if do >= min_doi: ss += 35
-    elif do <= -min_doi and dl > 0: cs += 35
-
-    if dv >= 2.5 * av: ss += 25; cs += 25
-    elif dv >= 1.5 * av: ss += 15; cs += 15
-    if ice >= 2.0 and dl <= 0: ss += 25; is_ice = True
-    elif sqty >= 2.0 * bqty: ss += 20
-    if bqty >= 2.0 * sqty: cs += 25
-    if dl <= 0: ss += 15
-    if dl > 0: cs += 15
-
-    vol_ratio = round(dv / av, 1)
-    if vol_ratio < 1.3 or (now - last_alert_time.get(token, 0) < 180):
-        return
-
-    is_c = "CE" in name
-    market_trend = None
-    score = 0
-    if ss >= 75:
-        market_trend = "BEARISH" if is_c else "BULLISH"
-        score = ss
-    elif cs >= 75 and vol_ratio >= 1.5:
-        market_trend = "BULLISH" if is_c else "BEARISH"
-        score = cs
-
-
-    missing = []
-    if ss >= 75:
-        if do < min_doi: missing.append("dOI(-35)")
-        if dv < 1.5 * av: missing.append("Vol(-25)")
-        elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
-        if not (ice >= 2.0 and dl <= 0):
-            if sqty >= 2.0 * bqty: missing.append("NoIce(-5)")
-            else: missing.append("Pressure(-25)")
-        if dl > 0: missing.append("PriceDrop(-15)")
-    else:
-        if not (do <= -min_doi and dl > 0): missing.append("dOI_Exit(-35)")
-        if dv < 1.5 * av: missing.append("Vol(-25)")
-        elif dv < 2.5 * av: missing.append("Vol2.5x(-10)")
-        if bqty < 2.0 * sqty: missing.append("BuyQty(-25)")
-        if dl <= 0: missing.append("PriceUp(-15)")
-    missing_txt = ", ".join(missing) if missing else "None (All Strong ✅)"
-
-    trend = get_sensex_3m_trend()
-    if trend["ema9"] > 0:
-        if market_trend == "BULLISH" and trend["spot"] < trend["ema9"]:
-                return
-        if market_trend == "BEARISH" and trend["spot"] > trend["ema9"]:
+        # भारतीय समय (IST) के अनुसार सुबह 9:25 AM से दोपहर 2:55 PM तक ही नए सिग्नल
+        ist_now = datetime.utcfromtimestamp(now + 19800)
+        cur_hm = ist_now.hour * 100 + ist_now.minute
+        if cur_hm < 925 or cur_hm > 1455:
             return
+            
+        spread = round(ask - bid, 2)
+        if len(h["vl"]) < 2 or av == 0 or spread > 5.0:
+            return
+            
+        ice = dv / max(1, sqty)
+        if sqty >= 6 * bqty and ice < 0.10:
+            return
+            
+        day_doi_limits = {4: 6000, 0: 8000, 1: 10000, 2: 14000, 3: 20000}
+        min_doi = day_doi_limits.get(ist_now.weekday(), 10000)
 
-    if market_trend:
-        atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
-        atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
-        if not atm_token or atm_token not in latest_ltp: return
-
-
-        entry_ltp = latest_ltp[atm_token]
-        if entry_ltp > 0:
-            sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
-            tgt_price = round(entry_ltp + tgt_pts, 2)
-            sl_price = round(entry_ltp - sl_pts, 2)
-            action_label = "MARKET BUY (CALL)" if market_trend == "BULLISH" else "MARKET BUY (PUT)"
-
-            msg = (
-                f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n\n"
-                f"ATM Strike: `{atm_strike}`\n"
-                f"Action: *{action_label}*\n"
-                f"ATM Premium: *₹{entry_ltp}*\n"
-                f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
-                f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                f"Trigger on: `{name}` | Vol: {vol_ratio}x | dOI: {do:+}"
-                f"\nMissing: {missing_txt}"
-            )
-            print(msg)
-            send_telegram(msg)
-            last_alert_time[token] = now
-            last_alert_time[atm_token] = now
-            active_trades[atm_token] = {"entry": entry_ltp, "sl": sl_price, "tgt": tgt_price, "step": 0, "time": now}
+        ss, cs, is_ice = 0, 0, False
+        if do >= min_doi: ss += 35
+        elif do <= -min_doi and dl > 0: cs += 35
 
         
+        if dv >= 2.5 * av: ss += 25; cs += 25
+        elif dv >= 1.5 * av: ss += 15; cs += 15
+        if ice >= 2.0 and dl <= 0: ss += 25; is_ice = True
+        elif sqty >= 2.0 * bqty: ss += 20
+        if bqty >= 2.0 * sqty: cs += 25
+        if dl <= 0: ss += 15
+        if dl > 0: cs += 15
+        
+        vol_ratio = round(dv / av, 1)
+        if vol_ratio < 1.3 or (now - last_alert_time.get(token, 0) < 300):
+            return
+            
+        is_c = "CE" in name
+        market_trend = None
+        score = 0
+        
+        if ss >= 75:
+            market_trend = "BEARISH" if is_c else "BULLISH"
+            score = ss
+        elif cs >= 75 and vol_ratio >= 1.5:
+            market_trend = "BULLISH" if is_c else "BEARISH"
+            score = cs
+            
+        if market_trend:
+            atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
+            atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
+            
+            if atm_token and atm_token in history and len(active_trades) == 0:
 
+                entry_ltp = history[atm_token]["l"]
+                if entry_ltp > 0:
+                    sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
+                    tgt_price = round(entry_ltp + tgt_pts, 2)
+                    sl_price = round(entry_ltp - sl_pts, 2)
+                    action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
+                    
+                    msg = (
+                        f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
+                        f"ATM Strike: `{atm_strike}`\n"
+                        f"Action: *{action_label}*\n"
+                        f"ATM Premium: *₹{entry_ltp}*\n"
+                        f"🎯 Target (1:2.2): *₹{tgt_price}* (+{tgt_pts} pts)\n"
+                        f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
+                        f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
+                    )
+                    print(msg)
+                    send_telegram(msg)
+                    active_trades[atm_token] = {"entry": entry_ltp, "sl_pts": sl_pts, "tgt_pts": tgt_pts, "time": now, "max_pts": 0.0, "be_active": False, "trig_token": token, "init_do": do, "ask_streak": 0}
+
+           
+                 
+
+        
+  
+
+                    last_alert_time[token] = now
+                    last_alert_time[atm_token] = now
 
 def monitor_spot(api, sws):
-    global api_client
-    api_client = api
-
     global current_atm, token_to_name
     sub_atm = current_atm
     while True:
@@ -358,10 +240,6 @@ def monitor_spot(api, sws):
                 old = list(token_to_name.keys())
                 if old: sws.unsubscribe("s_corr", 3, [{"exchangeType": 4, "tokens": old}])
                 history.clear()
-                
-                latest_ltp.clear()
-                live_ticks.clear()
-
 
                 ns = get_strikes_for_atm(na)
                 token_to_name = {v: k for k, v in ns.items()}
@@ -371,104 +249,10 @@ def monitor_spot(api, sws):
         except Exception as e:
             print("Rebal Err:", e)
 
-import csv
-
-def send_telegram_file(file_path, caption=""):
-    try:
-        url = "https://api." + f"telegram.org/bot{BOT_TOKEN}/sendDocument"
-
-
-        with open(file_path, "rb") as f:
-            requests.post(url, data={"chat_id": CHAT_ID, "caption": caption}, files={"document": f}, timeout=20)
-        print("Report CSV Sent!")
-    except Exception as e:
-        print("CSV Send Err:", e)
-
-def market_xray_tracker(api):
-    records = []
-    sent_today = ""
-    while True:
-        time.sleep(180)
-        try:
-            ist_now = datetime.utcnow() + timedelta(hours=5, minutes=30)
-            cur_hm = ist_now.hour * 100 + ist_now.minute
-            today_str = ist_now.strftime("%Y-%m-%d")
-
-            if cur_hm >= 1535 and sent_today != today_str and len(records) > 0:
-                fname = f"Sensex_Study_{today_str}.csv"
-                with open(fname, "w", newline="", encoding="utf-8") as f:
-                    writer = csv.DictWriter(f, fieldnames=records[0].keys())
-                    writer.writeheader()
-                    writer.writerows(records)
-                send_telegram_file(fname, f"📊 *Sensex 3-Min X-Ray Report ({today_str})*\nTotal Snapshots: {len(records)}")
-                sent_today = today_str
-                records.clear()
-                live_ticks.clear()
-                if os.path.exists(fname):
-                    os.remove(fname)
-                continue
-
-            if cur_hm < 920 or cur_hm > 1530:
-                continue
-
-            sp = round(api.ltpData("BSE", "SENSEX", "99919000")["data"]["ltp"], 2)
-            atm = round(sp / 100) * 100
-            ce_name, pe_name = f"{atm}_CE", f"{atm}_PE"
-            ce_t = next((t for t, n in token_to_name.items() if n == ce_name), None)
-            pe_t = next((t for t, n in token_to_name.items() if n == pe_name), None)
-
-            ce_d = live_ticks.get(ce_t, {})
-            pe_d = live_ticks.get(pe_t, {})
-            ce_doi = history.get(ce_t, {}).get("do", 0)
-            pe_doi = history.get(pe_t, {}).get("do", 0)
-
-            b_total = ce_d.get("bqty", 0) + pe_d.get("bqty", 0)
-            s_total = ce_d.get("sqty", 0) + pe_d.get("sqty", 0)
-            pressure = f"Buy:{round(b_total/max(1,s_total), 2)}x"
-
-            state = "NORMAL"
-            if len(records) >= 1:
-                diff_3m = sp - records[-1]["Sensex_Spot"]
-                if diff_3m <= -55: state = "SHARP_FALL"
-                elif diff_3m >= 55: state = "SHARP_RISE"
-                elif len(records) >= 4:
-                    range_15m = max(r["Sensex_Spot"] for r in records[-4:]) - min(r["Sensex_Spot"] for r in records[-4:])
-                    if range_15m <= 55: state = "SIDEWAYS_TRAP"
-                    elif records[-2]["Market_State"] == "SHARP_FALL" and diff_3m >= 35: state = "BULL_REVERSAL"
-                    elif records[-2]["Market_State"] == "SHARP_RISE" and diff_3m <= -35: state = "BEAR_REVERSAL"
-
-            row = {
-                "Time": ist_now.strftime("%H:%M:%S"),
-                "Sensex_Spot": sp,
-                "Market_State": state,
-                "ATM_Strike": atm,
-                "CE_LTP": ce_d.get("ltp", 0),
-                "PE_LTP": pe_d.get("ltp", 0),
-                "CE_dOI": ce_doi,
-                "PE_dOI": pe_doi,
-                "Order_Pressure": pressure,
-                "After_9Min_Spot_Move": "Pending",
-                "After_9Min_Result": "Pending"
-            }
-            records.append(row)
-
-            if len(records) >= 4:
-                old = records[-4]
-                move = round(sp - old["Sensex_Spot"], 2)
-                old["After_9Min_Spot_Move"] = f"{move:+}"
-                if move >= 45: old["After_9Min_Result"] = "CE_PROFIT_MOVE"
-                elif move <= -45: old["After_9Min_Result"] = "PE_PROFIT_MOVE"
-                else: old["After_9Min_Result"] = "SIDEWAYS_NO_MOVE"
-
-        except Exception as e:
-            print("XRay Err:", e)
-
-bot_initialized = False
 
 def start_bot():
     global current_atm,token_to_name
     print("Logging in...")
-
     api=SmartConnect(api_key=API_KEY)
     ses=api.generateSession(CLIENT_ID,PIN,pyotp.TOTP(TOTP_SECRET).now())
     if not ses["status"]: print("Login Failed:",ses);return
@@ -484,22 +268,11 @@ def start_bot():
         t=m.get("token")
         if t in token_to_name: analyze_strike(token_to_name[t],t,m)
     def on_open(w):
-        global bot_initialized
         print("Live Connected!")
-        sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(token_to_name.keys())}])
-        if not bot_initialized:
-            bot_initialized = True
-            send_telegram(f"Sensex Pro Bot Started! ...")
-            threading.Thread(target=monitor_spot,args=(api,sws),daemon=True).start()
-            threading.Thread(target=market_xray_tracker,args=(api,),daemon=True).start()
-    sws.on_open, sws.on_data, sws.on_error = on_open, on_data, lambda w, e: print("WS Err:", e)
+        send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
+        sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(st.values())}])
+        threading.Thread(target=monitor_spot,args=(api,sws),daemon=True).start()
+    sws.on_open,sws.on_data,sws.on_error=on_open,on_data,lambda w,e:print("WS Err:",e)
     sws.connect()
 
-if __name__ == "__main__":
-    while True:
-        try:
-            start_bot()
-        except Exception as e:
-            print("Bot Restarting in 5s:", e)
-        time.sleep(5)
-    
+if __name__=="__main__": start_bot()
