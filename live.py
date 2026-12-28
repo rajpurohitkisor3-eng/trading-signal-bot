@@ -44,6 +44,25 @@ def get_strikes_for_atm(atm):
 active_trades = {}
 stats = {"wins": 0, "losses": 0}
 
+# लाइन 46 के ठीक बाद इसे पेस्ट करें:
+def get_doi_limits(ltp):
+    weekday = datetime.now().weekday() # 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri
+    # दिन के हिसाब से बेस dOI लिमिट (पहले की तुलना में प्रैक्टिकल और सटीक)
+    day_base = {4: 6000, 0: 8000, 1: 10000, 2: 14000, 3: 20000}.get(weekday, 10000)
+    
+    if ltp >= 500:
+        max_spread, min_doi = 4.0, day_base
+    elif ltp >= 250:
+        max_spread, min_doi = 2.5, int(day_base * 1.3)
+    elif ltp >= 120:
+        max_spread, min_doi = 1.5, int(day_base * 1.6)
+    else:
+        max_spread, min_doi = 1.0, int(day_base * 2.0)
+        
+    # Short Covering और Long Unwinding के लिए 70% लिमिट
+    unwind_doi = int(min_doi * 0.70)
+    return max_spread, min_doi, unwind_doi
+
 def get_dynamic_sl_tgt(ltp):
     sl_pts = max(20.0, round(ltp * 0.08, 1))
     tgt_pts = max(50.0, round(sl_pts * 2.5, 1))
@@ -180,15 +199,8 @@ def analyze_strike(name, token, data):
     if len(active_trades) > 0:
         return
 
-    # प्रीमियम (LTP) के हिसाब से ऑटोमैटिक Spread और dOI लिमिट
-    if ltp >= 500:
-        max_spread, min_doi = 4.0, 15000
-    elif ltp >= 250:
-        max_spread, min_doi = 2.5, 30000
-    elif ltp >= 120:
-        max_spread, min_doi = 1.5, 50000
-    else:
-        max_spread, min_doi = 1.0, 75000
+    # लाइन 183 से 246 की जगह इसे पेस्ट करें (def analyze_strike के अंदर):
+    max_spread, min_doi, unwind_doi = get_doi_limits(ltp)
 
     spread = round(ask - bid, 2)
     if spread > max_spread or spread < 0:
@@ -197,19 +209,30 @@ def analyze_strike(name, token, data):
     dv = max(0, vol - base_v)
     do = oi - base_o
     dl = round(ltp - base_l, 2)
+    pct_dl = (dl / base_l) * 100 if base_l > 0 else 0
     av = (sum(h["vl"]) / len(h["vl"])) if h["vl"] else max(1, dv)
 
     ice = dv / max(1, sqty)
     if sqty >= 6 * bqty and ice < 0.10:
         return
- 
+
     ss, cs = 0, 0
-    # dl का सही नियम: कीमत गिरने (dl < 0) पर ही राइटिंग स्कोर, रुकी हुई (dl == 0) पर नहीं
+    signal_tag = ""
+
+    # 1. Fresh Writing (नए राइटर आए: OI बढ़ा + प्रीमियम गिरा)
     if do >= min_doi and dl < 0:
         ss += 35
-    elif do <= -min_doi and dl > 0:
-        cs += 35
+        signal_tag = "FRESH WRITING"
+    # 2. Short Covering (राइटर भागे: OI घटा + प्रीमियम तेज़ी से बढ़ा)
+    elif do <= -unwind_doi and pct_dl >= 6.0:
+        cs += 40
+        signal_tag = "SHORT COVERING"
+    # 3. Long Unwinding (खरीदार बाहर निकले: OI घटा + प्रीमियम तेज़ी से गिरा)
+    elif do <= -unwind_doi and pct_dl <= -6.0:
+        ss += 35
+        signal_tag = "LONG UNWINDING"
 
+    # 4. Volume Spike (वॉल्यूम दोगुना या 1.3x)
     if dv >= 2.0 * av:
         ss += 25
         cs += 25
@@ -217,6 +240,7 @@ def analyze_strike(name, token, data):
         ss += 15
         cs += 15
 
+    # 5. Iceberg और Order Book दबाव (Buy vs Sell Quantity)
     if ice >= 2.0 and dl < 0:
         ss += 25
     elif sqty >= 2.0 * bqty:
@@ -225,13 +249,19 @@ def analyze_strike(name, token, data):
     if bqty >= 2.0 * sqty:
         cs += 25
 
+    # 6. Price Action और Breakout Momentum (बिना बड़े dOI के तेज़ ब्रेकआउट पकड़ने के लिए)
     if dl < 0:
         ss += 15
     if dl > 0:
         cs += 15
 
+    # अगर 3 मिनट में प्रीमियम 12% से ज़्यादा फटा है और वॉल्यूम 2.2x है (Breakout Spike)
+    if pct_dl >= 12.0 and dv >= 2.2 * av:
+        cs += 25
+        signal_tag = "BREAKOUT SPIKE"
+
     vol_ratio = round(dv / max(1, av), 1)
-    if vol_ratio < 1.2 or (now - last_alert_time.get(token, 0) < 300):
+    if vol_ratio < 1.2 or (now - last_alert_time.get(token, 0)) < 180:
         return
 
     is_c = "CE" in name
@@ -244,6 +274,7 @@ def analyze_strike(name, token, data):
     elif cs >= 75 and vol_ratio >= 1.3:
         market_trend = "BULLISH" if is_c else "BEARISH"
         score = cs
+
 
     if market_trend:
         atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
@@ -298,9 +329,16 @@ def monitor_spot(api, sws):
             if abs(na - sub_atm) >= 300:
                 old = list(token_to_name.keys())
                 if old: sws.unsubscribe("s_corr", 3, [{"exchangeType": 4, "tokens": old}])
-                history.clear()
-                latest_ltp.clear()
-                last_tick_sec.clear()
+# def monitor_spot के अंदर लाइन 301-303 (history.clear() आदि) की जगह इसे पेस्ट करें:
+                ns = get_strikes_for_atm(na)
+                new_t2n = {v: k for k, v in ns.items()}
+                # केवल उन स्ट्राइक्स को हटाएं जो अब नई लिस्ट में नहीं हैं
+                for old_t in list(history.keys()):
+                    if old_t not in new_t2n:
+                        history.pop(old_t, None)
+                        latest_ltp.pop(old_t, None)
+                        last_tick_sec.pop(old_t, None)
+                
 
 
                 ns = get_strikes_for_atm(na)
