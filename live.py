@@ -85,15 +85,71 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
     if pts > tr["max_pts"]:
         tr["max_pts"] = pts
 
-    if pts >= 40.0:
-        tr["sl_pts"] = -20.0
+    if pts >= 50.0:
+        tr["sl_pts"] = -25.0
         tr["lock_20"] = True
         tr["be_active"] = True
-    elif pts >= 22.0 and not tr.get("be_active"):
+    elif pts >= 30.0 and not tr.get("be_active"):
         tr["sl_pts"] = 0.0
         tr["be_active"] = True
 
     total = stats["wins"] + stats["losses"]
+    # 0. OI WRITER + BID/ASK ORDERBOOK REVERSAL EXIT
+    if tr["max_pts"] >= 25.0 and pts >= 8.0:
+        _, req_add_doi, req_exit_doi = get_doi_limits(ltp)
+        core_strikes = {current_atm - 100, current_atm, current_atm + 100}
+        max_ce_write, min_pe_doi = 0, 0
+        max_pe_write, min_ce_doi = 0, 0
+
+        for tk, nm in token_to_name.items():
+            if tk in history and len(history[tk]["ticks"]) >= 2:
+                st_val = int(nm.split("_")[0])
+                if st_val in core_strikes:
+                    d_oi = history[tk]["ticks"][-1][2] - history[tk]["ticks"][0][2]
+                    d_ltp = history[tk]["ticks"][-1][3] - history[tk]["ticks"][0][3]
+                    if "_CE" in nm:
+                        if d_oi > max_ce_write and d_ltp < 0:
+                            max_ce_write = d_oi
+                        if d_oi < min_ce_doi:
+                            min_ce_doi = d_oi
+                    elif "_PE" in nm:
+                        if d_oi > max_pe_write and d_ltp < 0:
+                            max_pe_write = d_oi
+                        if d_oi < min_pe_doi:
+                            min_pe_doi = d_oi
+
+        # Order Book में विक्रेताओं का दबाव दोगुना होना (Buyers की जगह Sellers हावी)
+        sell_pressure = (sqty >= 2.0 * max(1, bqty))
+
+        is_ce = ("_CE" in name)
+        ce_rev = is_ce and (max_ce_write >= req_add_doi) and (min_pe_doi <= -req_exit_doi) and sell_pressure
+        pe_rev = (not is_ce) and (max_pe_write >= req_add_doi) and (min_ce_doi <= -req_exit_doi) and sell_pressure
+
+        if ce_rev or pe_rev:
+            tgt_gap = round(tr["tgt_pts"] - pts, 2)
+            peak_gap = round(tr["tgt_pts"] - tr["max_pts"], 2)
+            ob_ratio = round(sqty / max(1, bqty), 1)
+            reason_txt = (
+                f"CE Write: +{max_ce_write} | PE Exit: {min_pe_doi} | Sell/Buy: {ob_ratio}x"
+                if ce_rev else
+                f"PE Write: +{max_pe_write} | CE Exit: {min_ce_doi} | Sell/Buy: {ob_ratio}x"
+            )
+            stats["wins"] += 1
+            wr = round((stats["wins"] / (total + 1)) * 100, 1)
+            msg = (
+                f"🔄 *OI + ORDERBOOK REVERSAL EXIT (+{pts} pts)*\n"
+                f"Strike: `{name}`\n"
+                f"Entry: ₹{tr['entry']} → Exit: ₹{ltp}\n"
+                f"💰 Profit: *+{pts} pts* (Max Peak: +{tr['max_pts']} pts)\n"
+                f"🎯 Target Diff: *{tgt_gap} pts bacha* (Peak se: {peak_gap} pts)\n"
+                f"⏱️ Time: *{t_str}*\n"
+                f"⚠️ Reason: *{reason_txt}*\n"
+                f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
+            )
+            print(msg)
+            send_telegram(msg)
+            del active_trades[token]
+            return
 
     # 1. TARGET HIT
     if pts >= tr["tgt_pts"]:
