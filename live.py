@@ -43,6 +43,7 @@ def get_strikes_for_atm(atm):
     return sel
 active_trades = {}
 stats = {"wins": 0, "losses": 0}
+spot_state = {"prices": [], "ema9": None, "last_ema_min": -1, "ltp": 0.0, "move_3m": 0.0}
 
 # लाइन 46 के ठीक बाद इसे पेस्ट करें:
 def get_doi_limits(ltp):
@@ -84,13 +85,13 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
     if pts > tr["max_pts"]:
         tr["max_pts"] = pts
 
-    if pts >= 22.0:
-        tr["sl_pts"] = -10.0
+    if pts >= 40.0:
+        tr["sl_pts"] = -20.0
+        tr["lock_20"] = True
         tr["be_active"] = True
-    elif pts >= 12.0 and not tr.get("be_active"):
+    elif pts >= 22.0 and not tr.get("be_active"):
         tr["sl_pts"] = 0.0
         tr["be_active"] = True
- 
 
     total = stats["wins"] + stats["losses"]
 
@@ -108,11 +109,21 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
         send_telegram(msg)
         del active_trades[token]
 
-   
-
-    # 3. COST-TO-COST या FULL SL HIT
+    # 2. PROFIT LOCK / COST-TO-COST / FULL SL HIT
     elif pts <= -tr["sl_pts"]:
-        if tr.get("be_active"):
+        if tr.get("lock_20"):
+            stats["wins"] += 1
+            wr = round((stats["wins"] / (total + 1)) * 100, 1)
+            msg = (
+                f"🔒 *TRAILING PROFIT LOCK (+{pts} pts)*\n"
+                f"ATM Strike: `{name}` | Time: *{t_str}*\n"
+                f"Entry: ₹{tr['entry']} → Exit: ₹{ltp}\n"
+                f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
+            )
+            print(msg)
+            send_telegram(msg)
+            del active_trades[token]
+        elif tr.get("be_active"):
             msg = (
                 f"🛡️ *COST-TO-COST EXIT (0 pts)*\n"
                 f"ATM Strike: `{name}` | Time: *{t_str}*\n"
@@ -173,12 +184,12 @@ def analyze_strike(name, token, data):
     h = history[token]
     h["ticks"].append((now, vol, oi, ltp))
 
-    # 10-मिनट (600 सेकंड) की रोलिंग विंडो: 10 मिनट से पुराना डेटा खिसकता जाएगा
-    while len(h["ticks"]) > 1 and (now - h["ticks"][0][0]) > 600:
+    # 3-मिनट (180 सेकंड) की रोलिंग विंडो: 3 मिनट से पुराना डेटा खिसकता जाएगा
+    while len(h["ticks"]) > 1 and (now - h["ticks"][0][0]) > 180:
         h["ticks"].pop(0)
 
-    # हर 10 मिनट पर औसत वॉल्यूम (av) अपडेट
-    if now - h["last_v_time"] >= 600:
+    # हर 3 मिनट पर औसत वॉल्यूम (av) अपडेट
+    if now - h["last_v_time"] >= 180:
         slot_dv = max(0, vol - h["last_v"])
         h["vl"].append(slot_dv)
         if len(h["vl"]) > 10:
@@ -188,7 +199,7 @@ def analyze_strike(name, token, data):
 
     # कम से कम 3 मिनट (180 सेकंड) का डेटा जमा होने दें ताकि 10-मिनट की तुलना सही हो
     base_t, base_v, base_o, base_l = h["ticks"][0]
-    if (now - base_t) < 180:
+    if (now - base_t) < 60:
         return
 
     # 9:15 AM से 2:55 PM तक ही नए सिग्नल
@@ -277,72 +288,127 @@ def analyze_strike(name, token, data):
 
 
     if market_trend:
+        # 1. Spot 9 EMA और 3-मिनट मोमेंटम चेक
+        sp_ltp, sp_ema9, sp_move = spot_state["ltp"], spot_state["ema9"], spot_state["move_3m"]
+        if sp_ltp <= 0 or sp_ema9 is None:
+            return
+        if market_trend == "BULLISH" and not (sp_ltp > sp_ema9 and sp_move >= 35.0):
+            return
+        if market_trend == "BEARISH" and not (sp_ltp < sp_ema9 and sp_move <= -35.0):
+            return
+
+        # 2. ATM और Opposite ATM हेजिंग ट्रैप चेक
         atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
+        opp_strike = f"{current_atm}_PE" if market_trend == "BULLISH" else f"{current_atm}_CE"
+
         atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
+        opp_token = next((t for t, n in token_to_name.items() if n == opp_strike), None)
 
-        if atm_token and atm_token in latest_ltp and atm_token in history and len(active_trades) == 0:
-            # सिग्नल आते समय जो ताज़ा लाइव कीमत है, वही एंट्री प्राइस होगी
-            entry_ltp = latest_ltp[atm_token]
-            atm_base_ltp = history[atm_token]["ticks"][0][3]
+        if not (atm_token and opp_token and atm_token in latest_ltp and opp_token in latest_ltp):
+            return
+        if atm_token not in history or opp_token not in history:
+            return
 
-            # OI के साथ खरीदने वाले ATM ऑप्शन का प्राइस भी बढ़ता हुआ होना चाहिए
-            if entry_ltp > 0 and entry_ltp > atm_base_ltp:
-                sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
-                tgt_price = round(entry_ltp + tgt_pts, 2)
-                sl_price = round(entry_ltp - sl_pts, 2)
-                action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
+        entry_ltp = latest_ltp[atm_token]
+        opp_ltp = latest_ltp[opp_token]
 
-                msg = (
-                    f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
-                    f"ATM Strike: `{atm_strike}`\n"
-                    f"Action: *{action_label}*\n"
-                    f"Live Entry Price: *₹{entry_ltp}*\n"
-                    f"🎯 Target: *₹{tgt_price}* (+{tgt_pts} pts)\n"
-                    f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                    f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
-                )
-                print(msg)
-                send_telegram(msg)
-                active_trades[atm_token] = {
-                    "entry": entry_ltp,
-                    "sl_pts": sl_pts,
-                    "tgt_pts": tgt_pts,
-                    "time": now,
-                    "max_pts": 0.0,
-                    "be_active": False,
-                    "trig_token": token,
-                    "init_do": do,
-                    "ask_streak": 0
-                }
-                last_alert_time[token] = now
-                last_alert_time[atm_token] = now
+        # ATM के पिछले 3 मिनट के आँकड़े
+        _, a_bv, a_bo, a_bl = history[atm_token]["ticks"][0]
+        _, a_lv, a_lo, _ = history[atm_token]["ticks"][-1]
+        atm_dv = max(0, a_lv - a_bv)
+        atm_dl = round(entry_ltp - a_bl, 2)
+        atm_av = (sum(history[atm_token]["vl"]) / len(history[atm_token]["vl"])) if history[atm_token]["vl"] else max(1, atm_dv)
+        atm_vr = round(atm_dv / max(1, atm_av), 1)
 
+        # Opposite ATM के पिछले 3 मिनट के आँकड़े
+        _, _, o_bo, o_bl = history[opp_token]["ticks"][0]
+        _, _, o_lo, _ = history[opp_token]["ticks"][-1]
+        opp_do = o_lo - o_bo
+        opp_dl = round(opp_ltp - o_bl, 2)
+
+        # पुष्टि: खरीदे जाने वाले ATM का दाम और वॉल्यूम (1.4x) बढ़े + सामने वाले ATM का दाम गिरे और OI बढ़े
+        if not (entry_ltp > 0 and atm_dl > 0 and atm_vr >= 1.4 and opp_dl < 0 and opp_do > 0):
+            return
+
+        if len(active_trades) == 0:
+            sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
+            tgt_price = round(entry_ltp + tgt_pts, 2)
+            sl_price = round(entry_ltp - sl_pts, 2)
+            action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
+
+            msg = (
+                f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
+                f"ATM Strike: `{atm_strike}`\n"
+                f"Action: *{action_label}*\n"
+                f"Live Entry Price: *₹{entry_ltp}*\n"
+                f"🎯 Target: *₹{tgt_price}* (+{tgt_pts} pts)\n"
+                f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
+                f"Spot: *{sp_ltp}* (3m: {sp_move:+.1f} | EMA9: {round(sp_ema9, 1)})\n"
+                f"ATM Vol: *{atm_vr}x* | Opp dOI: *{opp_do:+}*\n"
+                f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
+            )
+            print(msg)
+            send_telegram(msg)
+            active_trades[atm_token] = {
+                "entry": entry_ltp,
+                "sl_pts": sl_pts,
+                "tgt_pts": tgt_pts,
+                "time": now,
+                "max_pts": 0.0,
+                "be_active": False,
+                "lock_20": False,
+                "trig_token": token,
+                "init_do": do,
+                "ask_streak": 0
+            }
+            last_alert_time[token] = now
+            last_alert_time[atm_token] = now
+    
 def monitor_spot(api, sws):
     global current_atm, token_to_name
     sub_atm = current_atm
     while True:
-        time.sleep(60)
+        time.sleep(5)
         try:
+            now = time.time()
             sp = api.ltpData("BSE", "SENSEX", "99919000")["data"]["ltp"]
+            spot_state["ltp"] = sp
+
+            # 3-मिनट का Spot मूव अपडेट (पुराना डेटा अपने आप निकलता रहेगा)
+            spot_state["prices"].append((now, sp))
+            while len(spot_state["prices"]) > 1 and (now - spot_state["prices"][0][0]) > 180:
+                spot_state["prices"].pop(0)
+            spot_state["move_3m"] = round(sp - spot_state["prices"][0][1], 2)
+
+            # हर 1 मिनट पर 9 EMA अपडेट
+            cur_min = int(now // 60)
+            if spot_state["ema9"] is None:
+                spot_state["ema9"] = sp
+                spot_state["last_ema_min"] = cur_min
+            elif cur_min > spot_state["last_ema_min"]:
+                k = 2 / (9 + 1)
+                spot_state["ema9"] = (sp * k) + (spot_state["ema9"] * (1 - k))
+                spot_state["last_ema_min"] = cur_min
+
             na = round(sp / 100) * 100
             current_atm = na
             if abs(na - sub_atm) >= 300:
-                old = list(token_to_name.keys())
-                if old: sws.unsubscribe("s_corr", 3, [{"exchangeType": 4, "tokens": old}])
-# def monitor_spot के अंदर लाइन 301-303 (history.clear() आदि) की जगह इसे पेस्ट करें:
+                old = [t for t in token_to_name.keys() if t not in active_trades]
+                if old:
+                    sws.unsubscribe("s_corr", 3, [{"exchangeType": 4, "tokens": old}])
                 ns = get_strikes_for_atm(na)
                 new_t2n = {v: k for k, v in ns.items()}
-                # केवल उन स्ट्राइक्स को हटाएं जो अब नई लिस्ट में नहीं हैं
                 for old_t in list(history.keys()):
-                    if old_t not in new_t2n:
+                    if old_t not in new_t2n and old_t not in active_trades:
                         history.pop(old_t, None)
                         latest_ltp.pop(old_t, None)
                         last_tick_sec.pop(old_t, None)
-                
 
+                for act_t in active_trades:
+                    if act_t in token_to_name:
+                        new_t2n[act_t] = token_to_name[act_t]
 
-                ns = get_strikes_for_atm(na)
-                token_to_name = {v: k for k, v in ns.items()}
+                token_to_name = new_t2n
                 sub_atm = na
                 sws.subscribe("s_corr", 3, [{"exchangeType": 4, "tokens": list(ns.values())}])
                 send_telegram(f"AUTO-REBALANCE Spot:{sp} New:{list(ns.keys())}")
