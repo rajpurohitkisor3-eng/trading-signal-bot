@@ -42,32 +42,135 @@ def get_strikes_for_atm(atm):
                 sel[f"{int(sv)}_{'CE' if i['symbol'].endswith('CE') else 'PE'}"]=i["token"]
     return sel
 active_trades = {}
+pending_signals = {}
 stats = {"wins": 0, "losses": 0}
-spot_state = {"prices": [], "ema9": None, "last_ema_min": -1, "ltp": 0.0, "move_3m": 0.0}
+spot_state = {"prices": [], "ema9": None, "ltp": 0.0, "move_3m": 0.0}
 
-# लाइन 46 के ठीक बाद इसे पेस्ट करें:
+EMA_BUFFER_PTS = 20.0
+EMA_SL_INSIDE_PTS = 18.0
+
 def get_doi_limits(ltp):
-    weekday = datetime.now().weekday() # 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri
-    # दिन के हिसाब से बेस dOI लिमिट (पहले की तुलना में प्रैक्टिकल और सटीक)
-    day_base = {4: 6000, 0: 8000, 1: 10000, 2: 14000, 3: 20000}.get(weekday, 10000)
-    
+    weekday = datetime.now().weekday()
+    day_base = {4: 6000, 0: 8000, 1: 10000, 2: 12000, 3: 15000}.get(weekday, 10000)
+
     if ltp >= 500:
         max_spread, min_doi = 4.0, day_base
     elif ltp >= 250:
-        max_spread, min_doi = 2.5, int(day_base * 1.3)
+        max_spread, min_doi = 2.5, int(day_base * 0.85)
     elif ltp >= 120:
-        max_spread, min_doi = 1.5, int(day_base * 1.6)
+        max_spread, min_doi = 1.5, int(day_base * 0.70)
     else:
-        max_spread, min_doi = 1.0, int(day_base * 2.0)
-        
-    # Short Covering और Long Unwinding के लिए 70% लिमिट
+        max_spread, min_doi = 1.0, int(day_base * 0.55)
+
     unwind_doi = int(min_doi * 0.70)
     return max_spread, min_doi, unwind_doi
 
-def get_dynamic_sl_tgt(ltp):
-    sl_pts = max(20.0, round(ltp * 0.08, 1))
-    tgt_pts = max(50.0, round(sl_pts * 2.5, 1))
-    return sl_pts, tgt_pts
+def get_dynamic_sl_tgt(ltp, direction="CE", spot_price=None, ema9=None):
+    if spot_price is not None and ema9 is not None:
+        if direction == "CE":
+            spot_sl = round(ema9 - EMA_SL_INSIDE_PTS, 2)
+            spot_risk = max(spot_price - spot_sl, 15.0)
+        else:
+            spot_sl = round(ema9 + EMA_SL_INSIDE_PTS, 2)
+            spot_risk = max(spot_sl - spot_price, 15.0)
+        sl_pts = round(min(max(spot_risk * 0.55, 15.0), 30.0), 2)
+    else:
+        spot_sl = None
+        sl_pts = max(18.0, round(ltp * 0.08, 1))
+
+    t1_pts = round(sl_pts * 2, 2)
+    t2_pts = round(sl_pts * 3, 2)
+    t3_pts = round(sl_pts * 4, 2)
+    return spot_sl, sl_pts, t1_pts, t2_pts, t3_pts
+
+def trigger_confirmed_entry(atm_strike, atm_token, entry_ltp, market_trend, score, sp_ltp, sp_move, sp_ema9, atm_vr, opp_do, trig_name, trig_token, do, vol_ratio, now, entry_mode):
+    direction = "CE" if market_trend == "BULLISH" else "PE"
+    spot_sl, sl_pts, t1_pts, t2_pts, t3_pts = get_dynamic_sl_tgt(entry_ltp, direction, sp_ltp, sp_ema9)
+
+    sl_price = round(entry_ltp - sl_pts, 2)
+    t1_price = round(entry_ltp + t1_pts, 2)
+    t2_price = round(entry_ltp + t2_pts, 2)
+    t3_price = round(entry_ltp + t3_pts, 2)
+    action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
+
+    msg = (
+        f"✅ *ENTRY CONFIRMED ({entry_mode})*\n"
+        f"Score: *{score}/100* | Strike: `{atm_strike}`\n"
+        f"Action: *{action_label}*\n"
+        f"Live Entry Price: *₹{entry_ltp}*\n"
+        f"🎯 T1 (1:2): *₹{t1_price}* (+{t1_pts} pts)\n"
+        f"🎯 T2 (1:3): *₹{t2_price}* (+{t2_pts} pts)\n"
+        f"🎯 T3 (1:4): *₹{t3_price}* (+{t3_pts} pts)\n"
+        f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts | Spot SL: {spot_sl})\n"
+        f"Spot: *{sp_ltp}* (3m: {sp_move:+.1f} | EMA9: {round(sp_ema9, 1)})\n"
+        f"ATM Vol: *{atm_vr}x* | Opp dOI: *{opp_do:+}*\n"
+        f"Trigger on: `{trig_name}` | dOI: {do:+} | Vol: {vol_ratio}x"
+    )
+    print(msg)
+    send_telegram(msg)
+    active_trades[atm_token] = {
+        "direction": direction,
+        "entry": entry_ltp,
+        "spot_sl": spot_sl,
+        "sl_pts": sl_pts,
+        "t1_pts": t1_pts,
+        "t2_pts": t2_pts,
+        "tgt_pts": t3_pts,
+        "time": now,
+        "max_pts": 0.0,
+        "t1_hit": False,
+        "t2_hit": False,
+        "be_active": False,
+        "lock_20": False,
+        "trig_token": trig_token,
+        "init_do": do,
+        "ask_streak": 0
+    }
+    last_alert_time[trig_token] = now
+    last_alert_time[atm_token] = now
+
+def check_pending_signals(token, ltp, now):
+    if token not in pending_signals or len(active_trades) > 0:
+        return
+
+    ps = pending_signals[token]
+    sp_ltp = spot_state.get("ltp", 0)
+    sp_ema9 = spot_state.get("ema9")
+    if sp_ltp <= 0 or sp_ema9 is None:
+        return
+
+    direction = ps["direction"]
+
+    # 5 मिनट (300 सेकंड) में बफ़र सेटअप पूरा न हो तो एक्सपायर करें
+    if now - ps["created_at"] > 300:
+        del pending_signals[token]
+        return
+
+    # उल्टी दिशा के 20 बॉर्डर को तोड़ने पर सेटअप कैंसल करें
+    if (direction == "CE" and sp_ltp < sp_ema9 - EMA_BUFFER_PTS) or \
+       (direction == "PE" and sp_ltp > sp_ema9 + EMA_BUFFER_PTS):
+        del pending_signals[token]
+        return
+
+    # चरण 1: स्पॉट 9 EMA के ±20 बफ़र ज़ोन के अंदर आया
+    if abs(sp_ltp - sp_ema9) <= EMA_BUFFER_PTS:
+        ps["in_buffer"] = True
+        if ltp < ps["min_ltp"]:
+            ps["min_ltp"] = ltp
+
+    # चरण 2: बफ़र के अंदर आकर वापस ट्रेंड वाले 20 बॉर्डर से बाहर निकले + ₹4 बाउंस हो
+    if ps["in_buffer"]:
+        ce_out = (direction == "CE" and sp_ltp > sp_ema9 + EMA_BUFFER_PTS)
+        pe_out = (direction == "PE" and sp_ltp < sp_ema9 - EMA_BUFFER_PTS)
+        if (ce_out or pe_out) and ltp >= ps["min_ltp"] + 4.0:
+            del pending_signals[token]
+            trigger_confirmed_entry(
+                ps["atm_strike"], token, ltp, ps["market_trend"], ps["score"],
+                sp_ltp, spot_state.get("move_3m", 0), sp_ema9,
+                ps["atm_vr"], ps["opp_do"], ps["trig_name"], ps["trig_token"],
+                ps["do"], ps["vol_ratio"], now, "BUFFER ZONE BREAKOUT"
+            )
+
 
 
 def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
@@ -85,13 +188,18 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
     if pts > tr["max_pts"]:
         tr["max_pts"] = pts
 
-    if pts >= 50.0:
-        tr["sl_pts"] = -25.0
-        tr["lock_20"] = True
+    if not tr.get("t1_hit") and pts >= tr["t1_pts"]:
+        tr["t1_hit"] = True
         tr["be_active"] = True
-    elif pts >= 30.0 and not tr.get("be_active"):
         tr["sl_pts"] = 0.0
-        tr["be_active"] = True
+        send_telegram(f"🎯 *TARGET 1 HIT (1:2 | +{pts} pts)*\nStrike: `{name}` | SL moved to Cost-to-Cost (₹{tr['entry']})")
+
+    if not tr.get("t2_hit") and pts >= tr["t2_pts"]:
+        tr["t2_hit"] = True
+        tr["lock_20"] = True
+        tr["sl_pts"] = -tr["t1_pts"]
+        send_telegram(f"🔥 *TARGET 2 HIT (1:3 | +{pts} pts)*\nStrike: `{name}` | SL locked at T1 (+{tr['t1_pts']} pts)")
+    
 
     total = stats["wins"] + stats["losses"]
     # 0. OI WRITER + BID/ASK ORDERBOOK REVERSAL EXIT
@@ -165,8 +273,17 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
         send_telegram(msg)
         del active_trades[token]
 
-    # 2. PROFIT LOCK / COST-TO-COST / FULL SL HIT
-    elif pts <= -tr["sl_pts"]:
+    # 2. PROFIT LOCK / COST-TO-COST / FULL SL (9 EMA ± 18 Spot SL भी शामिल)
+    cur_sp = spot_state.get("ltp", 0)
+    sp_sl_hit = False
+    if tr.get("spot_sl") and cur_sp > 0 and not tr.get("be_active"):
+        if tr.get("direction") == "CE" and cur_sp <= tr["spot_sl"]:
+            sp_sl_hit = True
+        elif tr.get("direction") == "PE" and cur_sp >= tr["spot_sl"]:
+            sp_sl_hit = True
+
+    elif pts <= -tr["sl_pts"] or sp_sl_hit:
+
         if tr.get("lock_20"):
             stats["wins"] += 1
             wr = round((stats["wins"] / (total + 1)) * 100, 1)
@@ -206,6 +323,8 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
 
 
 def analyze_strike(name, token, data):
+    check_pending_signals(token, ltp, now)
+    
     now = time.time()
     ltp = data.get("last_traded_price", 0) / 100.0
     if ltp <= 0:
@@ -263,8 +382,9 @@ def analyze_strike(name, token, data):
         return
 
     # Single Active Trade Lock: एक ट्रेड पूरा होने से पहले दूसरा सिग्नल नहीं
-    if len(active_trades) > 0:
+    if len(active_trades) > 0 or len(pending_signals) > 0:
         return
+
 
     # लाइन 183 से 246 की जगह इसे पेस्ट करें (def analyze_strike के अंदर):
     max_spread, min_doi, unwind_doi = get_doi_limits(ltp)
@@ -386,40 +506,45 @@ def analyze_strike(name, token, data):
         if not (entry_ltp > 0 and atm_dl > 0 and atm_vr >= 1.4 and opp_dl < 0 and opp_do > 0):
             return
 
-        if len(active_trades) == 0:
-            sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
-            tgt_price = round(entry_ltp + tgt_pts, 2)
-            sl_price = round(entry_ltp - sl_pts, 2)
+        if len(active_trades) == 0 and len(pending_signals) == 0:
             action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
+            distance_from_ema = abs(sp_ltp - sp_ema9)
 
-            msg = (
-                f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
-                f"ATM Strike: `{atm_strike}`\n"
-                f"Action: *{action_label}*\n"
-                f"Live Entry Price: *₹{entry_ltp}*\n"
-                f"🎯 Target: *₹{tgt_price}* (+{tgt_pts} pts)\n"
-                f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                f"Spot: *{sp_ltp}* (3m: {sp_move:+.1f} | EMA9: {round(sp_ema9, 1)})\n"
-                f"ATM Vol: *{atm_vr}x* | Opp dOI: *{opp_do:+}*\n"
-                f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
-            )
-            print(msg)
-            send_telegram(msg)
-            active_trades[atm_token] = {
-                "entry": entry_ltp,
-                "sl_pts": sl_pts,
-                "tgt_pts": tgt_pts,
-                "time": now,
-                "max_pts": 0.0,
-                "be_active": False,
-                "lock_20": False,
-                "trig_token": token,
-                "init_do": do,
-                "ask_streak": 0
-            }
-            last_alert_time[token] = now
-            last_alert_time[atm_token] = now
-    
+            if distance_from_ema <= EMA_BUFFER_PTS:
+                trigger_confirmed_entry(
+                    atm_strike, atm_token, entry_ltp, market_trend, score,
+                    sp_ltp, sp_move, sp_ema9, atm_vr, opp_do,
+                    name, token, do, vol_ratio, now, "DIRECT 9-EMA ZONE"
+                )
+            else:
+                direction = "CE" if market_trend == "BULLISH" else "PE"
+                pending_signals[atm_token] = {
+                    "atm_strike": atm_strike,
+                    "direction": direction,
+                    "market_trend": market_trend,
+                    "score": score,
+                    "created_at": now,
+                    "in_buffer": False,
+                    "min_ltp": entry_ltp,
+                    "atm_vr": atm_vr,
+                    "opp_do": opp_do,
+                    "trig_name": name,
+                    "trig_token": token,
+                    "do": do,
+                    "vol_ratio": vol_ratio
+                }
+                wait_msg = (
+                    f"📡 *SETUP ALERT — 9 EMA बफ़र ज़ोन का इंतज़ार ({score}/100)*\n"
+                    f"ATM Strike: `{atm_strike}` | Action: *{action_label}*\n"
+                    f"Current Premium: *₹{entry_ltp}*\n"
+                    f"Spot: *{sp_ltp}* (9 EMA: *{round(sp_ema9, 1)}* | दूरी: *{distance_from_ema:.1f} pts*)\n"
+                    f"⏳ *स्थिति:* Spot अभी ±20 ज़ोन से बाहर है। ज़ोन ({round(sp_ema9-20,1)} - {round(sp_ema9+20,1)}) के अंदर आकर वापस बाहर निकलते ही *ENTRY CONFIRMED* मैसेज आएगा।"
+                )
+                print(wait_msg)
+                send_telegram(wait_msg)
+                last_alert_time[token] = now
+                last_alert_time[atm_token] = now
+        
 def monitor_spot(api, sws):
     global current_atm, token_to_name
     sub_atm = current_atm
@@ -495,6 +620,20 @@ def start_bot():
         sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(st.values())}])
         threading.Thread(target=monitor_spot,args=(api,sws),daemon=True).start()
     sws.on_open,sws.on_data,sws.on_error=on_open,on_data,lambda w,e:print("WS Err:",e)
-    sws.connect()
+    while True:
+        now_utc = datetime.utcnow()
+        # 09:55 UTC = 3:25 PM IST पर बाज़ार बंद होने पर ही रुके
+        if (now_utc.hour == 9 and now_utc.minute >= 55) or now_utc.hour > 9:
+            print("🏁 Market Closed (3:25 PM IST). Stopping Bot cleanly.")
+            break
+        try:
+            sws.connect()
+            print("⚠️ WebSocket closed by server. Reconnecting in 5 seconds...")
+            time.sleep(5)
+        except Exception as e:
+            print("WS Reconnect Err:", e)
+            time.sleep(5)
 
-if __name__=="__main__": start_bot()
+if __name__ == "__main__":
+    start_bot()
+    
