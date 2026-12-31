@@ -41,7 +41,9 @@ def get_strikes_for_atm(atm):
             if sv in targets:
                 sel[f"{int(sv)}_{'CE' if i['symbol'].endswith('CE') else 'PE'}"]=i["token"]
     return sel
+
 active_trades = {}
+pending_signal = None
 stats = {"wins": 0, "losses": 0}
 spot_state = {"prices": [], "ema9": None, "last_ema_min": -1, "ltp": 0.0, "move_3m": 0.0}
 
@@ -94,6 +96,21 @@ def check_trade_status(name, token, ltp, now, bqty=0, sqty=0):
         tr["be_active"] = True
 
     total = stats["wins"] + stats["losses"]
+    # SPOT 9 EMA ± 20 SL (Call के लिए EMA9-20, Put के लिए EMA9+20)
+    sp_ltp, sp_ema9 = spot_state["ltp"], spot_state["ema9"]
+    if tr.get("ema_sl") and sp_ltp > 0 and sp_ema9 is not None:
+        is_ce = ("_CE" in name)
+        if (is_ce and sp_ltp <= sp_ema9 - 20.0) or ((not is_ce) and sp_ltp >= sp_ema9 + 20.0):
+            stats["losses"] += 1
+            wr = round((stats["wins"] / (total + 1)) * 100, 1)
+            msg = f"🛑 *SPOT EMA20 SL HIT ({pts} pts)*\nStrike: `{name}` | Entry: ₹{tr['entry']} → Exit: ₹{ltp}\nSpot: *{sp_ltp}* (EMA9: {round(sp_ema9,1)})\nTime: *{t_str}* | Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
+            print(msg)
+            send_telegram(msg)
+            del active_trades[token]
+            return
+
+    # 0. OI WRITER + BID/ASK ORDERBOOK REVERSAL EXIT
+    
     # 0. OI WRITER + BID/ASK ORDERBOOK REVERSAL EXIT
     if tr["max_pts"] >= 25.0 and pts >= 8.0:
         _, req_add_doi, req_exit_doi = get_doi_limits(ltp)
@@ -343,82 +360,56 @@ def analyze_strike(name, token, data):
         score = cs
 
 
+    global pending_signal
     if market_trend:
-        # 1. Spot 9 EMA और 3-मिनट मोमेंटम चेक
         sp_ltp, sp_ema9, sp_move = spot_state["ltp"], spot_state["ema9"], spot_state["move_3m"]
         if sp_ltp <= 0 or sp_ema9 is None:
             return
-        if market_trend == "BULLISH" and not (sp_ltp > sp_ema9 and sp_move >= 35.0):
+        ema_upper, ema_lower = sp_ema9 + 20.0, sp_ema9 - 20.0
+        in_zone = (ema_lower <= sp_ltp <= ema_upper)
+
+        if market_trend == "BULLISH" and not (sp_ltp >= ema_lower and sp_move >= 35.0):
             return
-        if market_trend == "BEARISH" and not (sp_ltp < sp_ema9 and sp_move <= -35.0):
+        if market_trend == "BEARISH" and not (sp_ltp <= ema_upper and sp_move <= -35.0):
             return
 
-        # 2. ATM और Opposite ATM हेजिंग ट्रैप चेक
         atm_strike = f"{current_atm}_CE" if market_trend == "BULLISH" else f"{current_atm}_PE"
         opp_strike = f"{current_atm}_PE" if market_trend == "BULLISH" else f"{current_atm}_CE"
-
         atm_token = next((t for t, n in token_to_name.items() if n == atm_strike), None)
         opp_token = next((t for t, n in token_to_name.items() if n == opp_strike), None)
-
         if not (atm_token and opp_token and atm_token in latest_ltp and opp_token in latest_ltp):
             return
         if atm_token not in history or opp_token not in history:
             return
 
-        entry_ltp = latest_ltp[atm_token]
-        opp_ltp = latest_ltp[opp_token]
-
-        # ATM के पिछले 3 मिनट के आँकड़े
+        entry_ltp, opp_ltp = latest_ltp[atm_token], latest_ltp[opp_token]
         _, a_bv, a_bo, a_bl = history[atm_token]["ticks"][0]
         _, a_lv, a_lo, _ = history[atm_token]["ticks"][-1]
         atm_dv = max(0, a_lv - a_bv)
         atm_dl = round(entry_ltp - a_bl, 2)
         atm_av = (sum(history[atm_token]["vl"]) / len(history[atm_token]["vl"])) if history[atm_token]["vl"] else max(1, atm_dv)
         atm_vr = round(atm_dv / max(1, atm_av), 1)
-
-        # Opposite ATM के पिछले 3 मिनट के आँकड़े
         _, _, o_bo, o_bl = history[opp_token]["ticks"][0]
         _, _, o_lo, _ = history[opp_token]["ticks"][-1]
-        opp_do = o_lo - o_bo
-        opp_dl = round(opp_ltp - o_bl, 2)
+        opp_do, opp_dl = o_lo - o_bo, round(opp_ltp - o_bl, 2)
 
-        # पुष्टि: खरीदे जाने वाले ATM का दाम और वॉल्यूम (1.4x) बढ़े + सामने वाले ATM का दाम गिरे और OI बढ़े
         if not (entry_ltp > 0 and atm_dl > 0 and atm_vr >= 1.4 and opp_dl < 0 and opp_do > 0):
             return
 
         if len(active_trades) == 0:
-            sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
-            tgt_price = round(entry_ltp + tgt_pts, 2)
-            sl_price = round(entry_ltp - sl_pts, 2)
-            action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
-
-            msg = (
-                f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
-                f"ATM Strike: `{atm_strike}`\n"
-                f"Action: *{action_label}*\n"
-                f"Live Entry Price: *₹{entry_ltp}*\n"
-                f"🎯 Target: *₹{tgt_price}* (+{tgt_pts} pts)\n"
-                f"🛑 SL: *₹{sl_price}* (-{sl_pts} pts)\n"
-                f"Spot: *{sp_ltp}* (3m: {sp_move:+.1f} | EMA9: {round(sp_ema9, 1)})\n"
-                f"ATM Vol: *{atm_vr}x* | Opp dOI: *{opp_do:+}*\n"
-                f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
-            )
-            print(msg)
-            send_telegram(msg)
-            active_trades[atm_token] = {
-                "entry": entry_ltp,
-                "sl_pts": sl_pts,
-                "tgt_pts": tgt_pts,
-                "time": now,
-                "max_pts": 0.0,
-                "be_active": False,
-                "lock_20": False,
-                "trig_token": token,
-                "init_do": do,
-                "ask_streak": 0
-            }
-            last_alert_time[token] = now
-            last_alert_time[atm_token] = now
+            # केस A: ज़ोन के अंदर सिग्नल बना -> उसी स्ट्राइक पर सीधी एंट्री + Spot EMA20 SL
+            if in_zone:
+                sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
+                spot_sl = round(ema_lower if market_trend == "BULLISH" else ema_upper, 1)
+                send_telegram(f"🚨 *DIRECT ZONE ENTRY ({score}/100)*\nStrike: `{atm_strike}` | Live Entry: *₹{entry_ltp}*\n🎯 Target: *₹{round(entry_ltp+tgt_pts,2)}* (+{tgt_pts}) | 🛑 Spot SL: *{spot_sl}* (EMA9{'-20' if market_trend=='BULLISH' else '+20'})\nSpot: *{sp_ltp}* | Trigger: `{name}`")
+                active_trades[atm_token] = {"entry": entry_ltp, "sl_pts": sl_pts, "tgt_pts": tgt_pts, "time": now, "max_pts": 0.0, "be_active": False, "lock_20": False, "ema_sl": True, "trig_token": token, "init_do": do, "ask_streak": 0}
+                last_alert_time[token], last_alert_time[atm_token], pending_signal = now, now, None
+            # केस B: ज़ोन के बाहर सिग्नल बना -> वही स्ट्राइक सेव करें (Pullback + 5pt Breakout का इंतज़ार)
+            elif pending_signal is None or pending_signal["trend"] != market_trend:
+                pending_signal = {"trend": market_trend, "atm_strike": atm_strike, "atm_token": atm_token, "score": score, "trig_name": name, "trig_token": token, "do": do, "vol_ratio": vol_ratio, "entered_zone": False}
+                last_alert_time[token] = now
+                send_telegram(f"⏳ *OUTSIDE ZONE SIGNAL (Hold):* `{atm_strike}` ({market_trend})\nSpot: *{sp_ltp}* | EMA9±20 ज़ोन में आकर +5pt बाहर निकलते ही इसी स्ट्राइक की Live Price पर Entry होगी।")
+    
     
 def monitor_spot(api, sws):
     global current_atm, token_to_name
@@ -445,6 +436,28 @@ def monitor_spot(api, sws):
                 k = 2 / (9 + 1)
                 spot_state["ema9"] = (sp * k) + (spot_state["ema9"] * (1 - k))
                 spot_state["last_ema_min"] = cur_min
+            global pending_signal
+            if pending_signal is not None and len(active_trades) == 0:
+                ema9, tr_dir = spot_state["ema9"], pending_signal["trend"]
+                z_up, z_dn = ema9 + 20.0, ema9 - 20.0
+                if not pending_signal["entered_zone"]:
+                    if z_dn <= sp <= z_up:
+                        pending_signal["entered_zone"] = True
+                    elif (tr_dir == "BULLISH" and sp < z_dn) or (tr_dir == "BEARISH" and sp > z_up):
+                        pending_signal = None
+                else:
+                    if (tr_dir == "BULLISH" and sp < z_dn) or (tr_dir == "BEARISH" and sp > z_up):
+                        send_telegram(f"❌ *SETUP CANCELLED:* Spot ने विपरीत दिशा में EMA9±20 ज़ोन तोड़ दिया (Spot: {sp})")
+                        pending_signal = None
+                    elif (tr_dir == "BULLISH" and sp >= z_up + 5.0) or (tr_dir == "BEARISH" and sp <= z_dn - 5.0):
+                        atm_tk, atm_st = pending_signal["atm_token"], pending_signal["atm_strike"]
+                        entry_ltp = latest_ltp.get(atm_tk, 0)
+                        if entry_ltp > 0:
+                            sl_pts, tgt_pts = get_dynamic_sl_tgt(entry_ltp)
+                            spot_sl = round(z_dn if tr_dir == "BULLISH" else z_up, 1)
+                            send_telegram(f"🚨 *CONFIRMED RETEST ENTRY ({pending_signal['score']}/100)*\nStrike: `{atm_st}` | Live Entry: *₹{entry_ltp}*\n🎯 Target: *₹{round(entry_ltp+tgt_pts,2)}* (+{tgt_pts}) | 🛑 Spot SL: *{spot_sl}* (EMA9{'-20' if tr_dir=='BULLISH' else '+20'})\nSpot: *{sp}* (EMA9±20 +5pt BO)")
+                            active_trades[atm_tk] = {"entry": entry_ltp, "sl_pts": sl_pts, "tgt_pts": tgt_pts, "time": now, "max_pts": 0.0, "be_active": False, "lock_20": False, "ema_sl": True, "trig_token": pending_signal["trig_token"], "init_do": pending_signal["do"], "ask_streak": 0}
+                            last_alert_time[atm_tk], pending_signal = now, None
 
             na = round(sp / 100) * 100
             current_atm = na
