@@ -597,57 +597,81 @@ def monitor_spot(api, sws):
             print("Rebal Err:", e)
 
 
+BOT_STARTED_ONCE = False
+
 def start_bot():
-    global current_atm, token_to_name
+    global current_atm, token_to_name, BOT_STARTED_ONCE
+    print("Logging in...")
+    api = SmartConnect(api_key=API_KEY)
+    ses = api.generateSession(CLIENT_ID, PIN, pyotp.TOTP(TOTP_SECRET).now())
+    if not ses["status"]:
+        print("Login Failed:", ses)
+        return
+
+    at, ft = ses["data"]["jwtToken"], api.getfeedToken()
+    print("Login OK!")
+    load_master_instruments()
+
+    sp = api.ltpData("BSE", "SENSEX", "99919000")["data"]["ltp"]
+    current_atm = round(sp / 100) * 100
+    st = get_strikes_for_atm(current_atm)
+    token_to_name = {v: k for k, v in st.items()}
+
+    ws_connected = {"active": False}
+
+    def connect_ws():
+        sws = SmartWebSocketV2(at, API_KEY, CLIENT_ID, ft)
+
+        def on_data(w, m):
+            t = m.get("token")
+            if t in token_to_name:
+                analyze_strike(token_to_name[t], t, m)
+
+        def on_open(w):
+            global BOT_STARTED_ONCE
+            ws_connected["active"] = True
+            print("Live WebSocket Connected!")
+            sws.subscribe("s_corr", 3, [{"exchangeType": 4, "tokens": list(st.values())}])
+
+            # स्टार्ट मैसेज और स्पॉट मॉनिटर पूरे सेशन में केवल 1 बार चलेंगे
+            if not BOT_STARTED_ONCE and not os.path.exists("/tmp/bot_started.lock"):
+                BOT_STARTED_ONCE = True
+                open("/tmp/bot_started.lock", "w").close()
+                send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
+                threading.Thread(target=monitor_spot, args=(api, sws), daemon=True).start()
+
+        def on_close(w, *args):
+            ws_connected["active"] = False
+            print("WS Closed by server.")
+
+        def on_error(w, err):
+            ws_connected["active"] = False
+            print("WS Err:", err)
+
+        sws.on_open = on_open
+        sws.on_data = on_data
+        sws.on_close = on_close
+        sws.on_error = on_error
+        sws.connect()
+
+    # पहला कनेक्शन बैकग्राउंड थ्रेड में चालू करें ताकि मुख्य लूप स्क्रिप्ट को जिंदा रखे
+    threading.Thread(target=connect_ws, daemon=True).start()
+    time.sleep(5)
+
+    # स्थायी Keep-Alive गार्ड: 3:25 PM IST तक बॉट को बंद नहीं होने देगा
     while True:
-        try:
-            print("Logging in...")
-            api = SmartConnect(api_key=API_KEY)
-            ses = api.generateSession(CLIENT_ID, PIN, pyotp.TOTP(TOTP_SECRET).now())
-            if not ses["status"]:
-                print("Login Failed:", ses)
-                time.sleep(10)
-                continue
+        now_utc = datetime.utcnow()
+        # 09:55 UTC = दोपहर 3:25 PM IST (बाज़ार बंद होने का समय)
+        if (now_utc.hour == 9 and now_utc.minute >= 55) or now_utc.hour > 9:
+            print("🏁 Market Closed (3:25 PM IST). Stopping Bot cleanly.")
+            break
 
-            at, ft = ses["data"]["jwtToken"], api.getfeedToken()
-            print("Login OK!")
-            load_master_instruments()
-            sp = api.ltpData("BSE", "SENSEX", "99919000")["data"]["ltp"]
-            current_atm = round(sp / 100) * 100
-            st = get_strikes_for_atm(current_atm)
-            token_to_name = {str(v): k for k, v in st.items()}
-            
-            sws = SmartWebSocketV2(at, API_KEY, CLIENT_ID, ft)
+        # केवल तभी री-कनेक्ट करें जब कनेक्शन सचमुच टूटा हो (ws_connected["active"] == False)
+        if not ws_connected["active"]:
+            print("🔄 Reconnecting WebSocket cleanly...")
+            threading.Thread(target=connect_ws, daemon=True).start()
+            time.sleep(10)
 
-            def on_data(w, m):
-                t = str(m.get("token"))
-                if t in token_to_name:
-                    analyze_strike(token_to_name[t], t, m)
-
-            bot_started = False
-
-            def on_open(w):
-                nonlocal bot_started
-                print("Live Connected!")
-                time.sleep(1)
-                sws.subscribe("s_corr", 3, [{"exchangeType": 4, "tokens": list(token_to_name.keys())}])
-                if not bot_started:
-                    bot_started = True
-                    send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
-                    threading.Thread(target=monitor_spot, args=(api, sws), daemon=True).start()
-
-            def on_error(w, err):
-                print("WS Err:", err)
-
-            sws.on_open = on_open
-            sws.on_data = on_data
-            sws.on_error = on_error
-            sws.connect()
-
-        except Exception as e:
-            print("Bot Restarting due to error:", e)
-        
-        print("Reconnecting in 5 seconds...")
         time.sleep(5)
 
 if __name__ == "__main__":
