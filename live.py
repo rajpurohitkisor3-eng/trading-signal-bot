@@ -431,6 +431,7 @@ def analyze_strike(name, token, data):
 
         if len(active_trades) == 0:
             atm_ema9 = history[atm_token]["ema9"]
+            ema_dist = round(entry_ltp - atm_ema9, 1)
             raw_sl_price = round(atm_ema9 - 10.0, 2)
             sl_pts = round(entry_ltp - raw_sl_price, 2)
 
@@ -449,9 +450,11 @@ def analyze_strike(name, token, data):
             t3_price = round(entry_ltp + t3_pts, 2)
 
             action_label = "MARKET UP ➔ BUY ATM CE" if market_trend == "BULLISH" else "MARKET DOWN ➔ BUY ATM PE"
+            warn_line = f"⚠️ *HIGH RISK / FAR FROM EMA (+{ema_dist} pts)*\n" if ema_dist > 35.0 else ""
 
             msg = (
                 f"🚨 *SENSEX ATM SIGNAL ({score}/100)*\n"
+                f"{warn_line}"
                 f"ATM Strike: `{atm_strike}`\n"
                 f"Action: *{action_label}*\n"
                 f"Live Entry Price: *₹{entry_ltp}* (9-EMA: ₹{round(atm_ema9, 1)})\n"
@@ -463,28 +466,7 @@ def analyze_strike(name, token, data):
                 f"ATM Vol: *{atm_vr}x* | Opp dOI: *{opp_do:+}*\n"
                 f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
             )
-            print(msg)
-            send_telegram(msg)
-            active_trades[atm_token] = {
-                "entry": entry_ltp,
-                "base_sl": sl_pts,
-                "current_sl_price": sl_price,
-                "t1_pts": t1_pts,
-                "t2_pts": t2_pts,
-                "t3_pts": t3_pts,
-                "t1_price": t1_price,
-                "t2_price": t2_price,
-                "t3_price": t3_price,
-                "t1_hit": False,
-                "t2_hit": False,
-                "time": now,
-                "max_pts": 0.0,
-                "trig_token": token,
-                "init_do": do
-            }
-            last_alert_time[token] = now
-            last_alert_time[atm_token] = now
-           
+                  
     
 def monitor_spot(api, sws):
     global current_atm, token_to_name
