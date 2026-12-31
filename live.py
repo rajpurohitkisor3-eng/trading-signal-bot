@@ -598,36 +598,57 @@ def monitor_spot(api, sws):
 
 
 def start_bot():
-    global current_atm,token_to_name
-    print("Logging in...")
-    api=SmartConnect(api_key=API_KEY)
-    ses=api.generateSession(CLIENT_ID,PIN,pyotp.TOTP(TOTP_SECRET).now())
-    if not ses["status"]: print("Login Failed:",ses);return
-    at,ft=ses["data"]["jwtToken"],api.getfeedToken()
-    print("Login OK!")
-    load_master_instruments()
-    sp=api.ltpData("BSE","SENSEX","99919000")["data"]["ltp"]
-    current_atm=round(sp/100)*100
-    st=get_strikes_for_atm(current_atm)
-    token_to_name={v:k for k,v in st.items()}
-    sws=SmartWebSocketV2(at,API_KEY,CLIENT_ID,ft)
-    def on_data(w,m):
-        t=m.get("token")
-        if t in token_to_name: analyze_strike(token_to_name[t],t,m)
-    bot_started = False
-    def on_open(w):
-        nonlocal bot_started
-        print("Live Connected!")
-        sws.subscribe("s_corr", 3, [{"exchangeType": 4, "tokens": list(st.values())}])
-        if not bot_started:
-            bot_started = True
-            send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
-            threading.Thread(target=monitor_spot, args=(api, sws), daemon=True).start()
+    global current_atm, token_to_name
+    while True:
+        try:
+            print("Logging in...")
+            api = SmartConnect(api_key=API_KEY)
+            ses = api.generateSession(CLIENT_ID, PIN, pyotp.TOTP(TOTP_SECRET).now())
+            if not ses["status"]:
+                print("Login Failed:", ses)
+                time.sleep(10)
+                continue
 
-    sws.on_open, sws.on_data, sws.on_error = on_open, on_data, lambda w, e: print("WS Err:", e)
-    sws.connect()
+            at, ft = ses["data"]["jwtToken"], api.getfeedToken()
+            print("Login OK!")
+            load_master_instruments()
+            sp = api.ltpData("BSE", "SENSEX", "99919000")["data"]["ltp"]
+            current_atm = round(sp / 100) * 100
+            st = get_strikes_for_atm(current_atm)
+            token_to_name = {str(v): k for k, v in st.items()}
+            
+            sws = SmartWebSocketV2(at, API_KEY, CLIENT_ID, ft)
+
+            def on_data(w, m):
+                t = str(m.get("token"))
+                if t in token_to_name:
+                    analyze_strike(token_to_name[t], t, m)
+
+            bot_started = False
+
+            def on_open(w):
+                nonlocal bot_started
+                print("Live Connected!")
+                time.sleep(1)
+                sws.subscribe("s_corr", 3, [{"exchangeType": 4, "tokens": list(token_to_name.keys())}])
+                if not bot_started:
+                    bot_started = True
+                    send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
+                    threading.Thread(target=monitor_spot, args=(api, sws), daemon=True).start()
+
+            def on_error(w, err):
+                print("WS Err:", err)
+
+            sws.on_open = on_open
+            sws.on_data = on_data
+            sws.on_error = on_error
+            sws.connect()
+
+        except Exception as e:
+            print("Bot Restarting due to error:", e)
+        
+        print("Reconnecting in 5 seconds...")
+        time.sleep(5)
 
 if __name__ == "__main__":
     start_bot()
-    
-    
