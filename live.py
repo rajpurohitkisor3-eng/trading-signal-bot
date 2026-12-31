@@ -429,7 +429,7 @@ def analyze_strike(name, token, data):
         if not (entry_ltp > 0 and atm_dl > 0 and atm_vr >= 1.4 and opp_dl < 0 and opp_do > 0):
             return
 
-           if len(active_trades) == 0:
+        if len(active_trades) == 0:
             atm_ema9 = history[atm_token]["ema9"]
             raw_sl_price = round(atm_ema9 - 10.0, 2)
             sl_pts = round(entry_ltp - raw_sl_price, 2)
@@ -484,7 +484,7 @@ def analyze_strike(name, token, data):
             }
             last_alert_time[token] = now
             last_alert_time[atm_token] = now
-     
+           
     
 def monitor_spot(api, sws):
     global current_atm, token_to_name
