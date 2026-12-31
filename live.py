@@ -614,26 +614,20 @@ def start_bot():
     def on_data(w,m):
         t=m.get("token")
         if t in token_to_name: analyze_strike(token_to_name[t],t,m)
+    bot_started = False
     def on_open(w):
+        nonlocal bot_started
         print("Live Connected!")
-        send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
-        sws.subscribe("s_corr",3,[{"exchangeType":4,"tokens":list(st.values())}])
-        threading.Thread(target=monitor_spot,args=(api,sws),daemon=True).start()
-    sws.on_open,sws.on_data,sws.on_error=on_open,on_data,lambda w,e:print("WS Err:",e)
-    while True:
-        now_utc = datetime.utcnow()
-        # 09:55 UTC = 3:25 PM IST पर बाज़ार बंद होने पर ही रुके
-        if (now_utc.hour == 9 and now_utc.minute >= 55) or now_utc.hour > 9:
-            print("🏁 Market Closed (3:25 PM IST). Stopping Bot cleanly.")
-            break
-        try:
-            sws.connect()
-            print("⚠️ WebSocket closed by server. Reconnecting in 5 seconds...")
-            time.sleep(5)
-        except Exception as e:
-            print("WS Reconnect Err:", e)
-            time.sleep(5)
+        sws.subscribe("s_corr", 3, [{"exchangeType": 4, "tokens": list(st.values())}])
+        if not bot_started:
+            bot_started = True
+            send_telegram(f"Sensex Pro Bot Started! Spot:{sp} ATM:{current_atm} Strikes:{list(st.keys())}")
+            threading.Thread(target=monitor_spot, args=(api, sws), daemon=True).start()
+
+    sws.on_open, sws.on_data, sws.on_error = on_open, on_data, lambda w, e: print("WS Err:", e)
+    sws.connect()
 
 if __name__ == "__main__":
     start_bot()
+    
     
