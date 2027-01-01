@@ -49,7 +49,7 @@ spot_state = {"prices": [], "ema9": None, "last_ema_min": -1, "ltp": 0.0, "move_
 def get_doi_limits(ltp):
     weekday = datetime.now().weekday() # 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri
     # दिन के हिसाब से बेस dOI लिमिट (पहले की तुलना में प्रैक्टिकल और सटीक)
-    day_base = {4: 3000, 0: 5000, 1: 10000, 2: 14000, 3: 20000}.get(weekday, 10000)
+    day_base = {4: 1500, 0: 2500, 1: 5000, 2: 7000, 3: 10000}.get(weekday, 10000)
     
     if ltp >= 500:
         max_spread, min_doi = 4.0, day_base
@@ -284,7 +284,7 @@ def analyze_strike(name, token, data):
         h["last_ema_min"] = cur_min
    
     # 3-मिनट (180 सेकंड) की रोलिंग विंडो: 3 मिनट से पुराना डेटा खिसकता जाएगा
-    while len(h["ticks"]) > 1 and (now - h["ticks"][0][0]) > 180:
+    while len(h["ticks"]) > 1 and (now - h["ticks"][0][0]) > 90:
         h["ticks"].pop(0)
 
     # हर 3 मिनट पर औसत वॉल्यूम (av) अपडेट
@@ -298,7 +298,7 @@ def analyze_strike(name, token, data):
 
     # कम से कम 3 मिनट (180 सेकंड) का डेटा जमा होने दें ताकि 10-मिनट की तुलना सही हो
     base_t, base_v, base_o, base_l = h["ticks"][0]
-    if (now - base_t) < 60:
+    if (now - base_t) < 45:
         return
 
     # 9:15 AM से 2:55 PM तक ही नए सिग्नल
@@ -527,7 +527,7 @@ def monitor_spot(api, sws):
 
             # 3-मिनट का Spot मूव अपडेट (पुराना डेटा अपने आप निकलता रहेगा)
             spot_state["prices"].append((now, sp))
-            while len(spot_state["prices"]) > 1 and (now - spot_state["prices"][0][0]) > 180:
+            while len(spot_state["prices"]) > 1 and (now - spot_state["prices"][0][0]) > 90:
                 spot_state["prices"].pop(0)
             spot_state["move_3m"] = round(sp - spot_state["prices"][0][1], 2)
 
