@@ -288,7 +288,7 @@ def analyze_strike(name, token, data):
         h["ticks"].pop(0)
 
     # हर 3 मिनट पर औसत वॉल्यूम (av) अपडेट
-    if now - h["last_v_time"] >= 180:
+    if now - h["last_v_time"] >= 90:
         slot_dv = max(0, vol - h["last_v"])
         h["vl"].append(slot_dv)
         if len(h["vl"]) > 10:
