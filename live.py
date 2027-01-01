@@ -303,11 +303,7 @@ def analyze_strike(name, token, data):
 
     # 9:15 AM से 2:55 PM तक ही नए सिग्नल
     if cur_hm < 915 or cur_hm > 1455:
-        return
-
-    # Single Active Trade Lock: एक ट्रेड पूरा होने से पहले दूसरा सिग्नल नहीं
-    if len(active_trades) > 0:
-        return
+        
 
     # लाइन 183 से 246 की जगह इसे पेस्ट करें (def analyze_strike के अंदर):
     max_spread, min_doi, unwind_doi = get_doi_limits(ltp)
@@ -432,6 +428,44 @@ def analyze_strike(name, token, data):
         # पुष्टि: खरीदे जाने वाले ATM का दाम और वॉल्यूम (1.4x) बढ़े + सामने वाले ATM का दाम गिरे और OI बढ़े
         if not (entry_ltp > 0 and atm_dl > 0 and atm_vr >= 1.4 and opp_dl < 0 and opp_do > 0):
             return
+        # 1. पहले से चल रहे ट्रेड की जाँच (Opposite Signal Exit)
+        if len(active_trades) > 0:
+            act_token = list(active_trades.keys())[0]
+            act_name = token_to_name.get(act_token, "")
+            is_act_ce = "_CE" in act_name
+            want_ce = (market_trend == "BULLISH")
+
+            # अगर उसी दिशा का सिग्नल दोबारा आए, तो इग्नोर करें
+            if is_act_ce == want_ce:
+                return
+
+            # अगर विपरीत दिशा का सिग्नल बन गया, तो तुरंत लाइव प्राइस पर एग्जिट करें
+            act_tr = active_trades[act_token]
+            act_ltp = latest_ltp.get(act_token, act_tr["entry"])
+            exit_pts = round(act_ltp - act_tr["entry"], 2)
+            elapsed = int(now - act_tr["time"])
+            mins, secs = divmod(elapsed, 60)
+            t_str = f"{mins}m {secs}s" if mins > 0 else f"{secs}s"
+
+            if exit_pts > 0:
+                stats["wins"] += 1
+            elif exit_pts < 0:
+                stats["losses"] += 1
+            total = stats["wins"] + stats["losses"]
+            wr = round((stats["wins"] / max(1, total)) * 100, 1)
+
+            rev_msg = (
+                f"🔁 *OPPOSITE SIGNAL EXIT ({exit_pts:+} pts)*\n"
+                f"Closed Strike: `{act_name}`\n"
+                f"Entry: ₹{act_tr['entry']} → Exit: ₹{act_ltp}\n"
+                f"Time: *{t_str}* | Reason: *New {market_trend} Signal*\n"
+                f"Score: *{stats['wins']}W / {stats['losses']}L ({wr}%)*"
+            )
+            print(rev_msg)
+            send_telegram(rev_msg)
+            del active_trades[act_token]
+
+
 
         if len(active_trades) == 0:
             atm_ema9 = history[atm_token]["ema9"]
