@@ -49,7 +49,7 @@ spot_state = {"prices": [], "ema9": None, "last_ema_min": -1, "ltp": 0.0, "move_
 def get_doi_limits(ltp):
     weekday = datetime.now().weekday() # 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri
     # दिन के हिसाब से बेस dOI लिमिट (पहले की तुलना में प्रैक्टिकल और सटीक)
-    day_base = {4: 6000, 0: 8000, 1: 10000, 2: 14000, 3: 20000}.get(weekday, 10000)
+    day_base = {4: 3000, 0: 5000, 1: 10000, 2: 14000, 3: 20000}.get(weekday, 10000)
     
     if ltp >= 500:
         max_spread, min_doi = 4.0, day_base
@@ -378,10 +378,10 @@ def analyze_strike(name, token, data):
     market_trend = None
     score = 0
 
-    if ss >= 75:
+    if ss >= 65:
         market_trend = "BEARISH" if is_c else "BULLISH"
         score = ss
-    elif cs >= 75 and vol_ratio >= 1.3:
+    elif cs >= 65 and vol_ratio >= 1.3:
         market_trend = "BULLISH" if is_c else "BEARISH"
         score = cs
 
