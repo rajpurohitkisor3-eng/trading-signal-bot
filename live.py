@@ -369,6 +369,10 @@ def analyze_strike(name, token, data):
     if pct_dl >= 12.0 and dv >= 2.2 * av:
         cs += 25
         signal_tag = "BREAKOUT SPIKE"
+    # एकतरफा रैली (One-way Steady Rally) पकड़ने के लिए
+    if pct_dl >= 6.0 and dv >= 1.3 * av and signal_tag == "":
+        cs += 35
+        signal_tag = "ONE-WAY RALLY"
 
     vol_ratio = round(dv / max(1, av), 1)
     if vol_ratio < 1.2 or (now - last_alert_time.get(token, 0)) < 180:
@@ -391,9 +395,9 @@ def analyze_strike(name, token, data):
         sp_ltp, sp_ema9, sp_move = spot_state["ltp"], spot_state["ema9"], spot_state["move_3m"]
         if sp_ltp <= 0 or sp_ema9 is None:
             return
-        if market_trend == "BULLISH" and not (sp_ltp > sp_ema9 and sp_move >= 35.0):
+        if market_trend == "BULLISH" and not (sp_ltp > sp_ema9 and sp_move >= 15.0):
             return
-        if market_trend == "BEARISH" and not (sp_ltp < sp_ema9 and sp_move <= -35.0):
+        if market_trend == "BEARISH" and not (sp_ltp < sp_ema9 and sp_move <= -15.0):
             return
 
         # 2. ATM और Opposite ATM हेजिंग ट्रैप चेक
@@ -466,6 +470,15 @@ def analyze_strike(name, token, data):
                 f"ATM Vol: *{atm_vr}x* | Opp dOI: *{opp_do:+}*\n"
                 f"Trigger on: `{name}` | dOI: {do:+} | Vol: {vol_ratio}x"
             )
+            print(msg)
+            send_telegram(msg)
+            last_alert_time[atm_token] = now
+            active_trades[atm_token] = {
+                "entry": entry_ltp, "current_sl_price": sl_price, "base_sl": sl_pts,
+                "t1_price": t1_price, "t2_price": t2_price, "t3_price": t3_price,
+                "t1_pts": t1_pts, "t2_pts": t2_pts, "t3_pts": t3_pts,
+                "t1_hit": False, "t2_hit": False, "max_pts": 0.0, "time": now
+            }
                   
     
 def monitor_spot(api, sws):
