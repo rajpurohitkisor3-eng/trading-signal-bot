@@ -303,7 +303,7 @@ def analyze_strike(name, token, data):
 
     # 9:15 AM से 2:55 PM तक ही नए सिग्नल
     if cur_hm < 915 or cur_hm > 1455:
-        
+        return
 
     # लाइन 183 से 246 की जगह इसे पेस्ट करें (def analyze_strike के अंदर):
     max_spread, min_doi, unwind_doi = get_doi_limits(ltp)
