@@ -49,7 +49,7 @@ spot_state = {"prices": [], "ema9": None, "last_ema_min": -1, "ltp": 0.0, "move_
 def get_doi_limits(ltp):
     weekday = datetime.now().weekday() # 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri
     # दिन के हिसाब से बेस dOI लिमिट (पहले की तुलना में प्रैक्टिकल और सटीक)
-    day_base = {4: 1000, 0: 2500, 1: 5000, 2: 7000, 3: 10000}.get(weekday, 10000)
+    day_base = {4: 1000, 0: 2000, 1: 5000, 2: 7000, 3: 10000}.get(weekday, 10000)
     
     if ltp >= 500:
         max_spread, min_doi = 4.0, day_base
